@@ -193,6 +193,67 @@ textarea:disabled {
   margin-top: 16px;
 }
 
+.login-panel .primary-button {
+  width: 100%;
+}
+
+.auth-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 18px;
+  padding: 4px;
+  border: 1px solid #edf0f4;
+  border-radius: 999px;
+  background: #f7f8fb;
+}
+
+.auth-switch button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 999px;
+  color: #6b7280;
+  background: transparent;
+  font-weight: 950;
+}
+
+.auth-switch button.active {
+  color: #111827;
+  background: #ffffff;
+  box-shadow: 0 8px 18px rgba(31, 41, 55, 0.08);
+}
+
+.code-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 116px;
+  gap: 10px;
+}
+
+.code-field button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 12px;
+  color: #111827;
+  background: #f4f6f9;
+  font-weight: 950;
+}
+
+.auth-footnote {
+  margin: 14px 0 0;
+  color: #6b7280;
+  font-size: 14px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.auth-footnote button {
+  border: 0;
+  padding: 0;
+  color: #2563eb;
+  background: transparent;
+  font-weight: 950;
+}
+
 .panel-title {
   display: flex;
   align-items: flex-start;
@@ -835,5 +896,15 @@ textarea:focus {
   .public-links {
     flex-wrap: wrap;
     gap: 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .code-field {
+    grid-template-columns: 1fr;
+  }
+
+  .code-field button {
+    width: 100%;
   }
 }

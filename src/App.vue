@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 type UploadKind = 'resume' | 'questionBank'
 type SessionState = 'draft' | 'running' | 'ended'
 type WorkspaceTab = 'home' | 'resume' | 'knowledge' | 'session'
+type AuthMode = 'login' | 'register'
 
 interface UploadedFile {
   name: string
@@ -27,10 +28,22 @@ interface Answer {
 
 const acceptedExtensions = ['pdf', 'doc', 'docx']
 const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么', '如何', '是否', '有没有', '能不能', '请描述']
+const authEndpoints = {
+  login: '/api/auth/login',
+  sendRegisterCode: '/api/auth/register/code',
+  register: '/api/auth/register',
+}
 
 const loginForm = reactive({
   email: '',
   password: '',
+})
+
+const registerForm = reactive({
+  email: '',
+  code: '',
+  password: '',
+  confirmPassword: '',
 })
 
 const sessionForm = reactive({
@@ -38,8 +51,15 @@ const sessionForm = reactive({
   role: '后端工程师',
 })
 
+const authMode = ref<AuthMode>('login')
 const userEmail = ref('')
 const loginError = ref('')
+const registerError = ref('')
+const isLoginSubmitting = ref(false)
+const isCodeSending = ref(false)
+const isRegisterSubmitting = ref(false)
+const codeCountdown = ref(0)
+let codeTimer = 0
 const activeTab = ref<WorkspaceTab>('home')
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
@@ -107,9 +127,55 @@ function showToast(message: string) {
   }, 2400)
 }
 
-function login() {
+function isValidEmail(email: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+}
+
+async function requestJson<T>(url: string, body: Record<string, string>) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  })
+
+  let data: unknown = null
+  try {
+    data = (await response.json()) as T
+  } catch {
+    data = null
+  }
+
+  if (!response.ok) {
+    const payload = data && typeof data === 'object' ? (data as { message?: string; msg?: string }) : null
+    const message = payload?.message || payload?.msg || ''
+    throw new Error(message || '请求失败，请稍后再试')
+  }
+
+  return data as T
+}
+
+function startCodeCountdown() {
+  codeCountdown.value = 60
+  window.clearInterval(codeTimer)
+  codeTimer = window.setInterval(() => {
+    codeCountdown.value -= 1
+    if (codeCountdown.value <= 0) {
+      window.clearInterval(codeTimer)
+    }
+  }, 1000)
+}
+
+function switchAuthMode(mode: AuthMode) {
+  authMode.value = mode
   loginError.value = ''
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginForm.email)) {
+  registerError.value = ''
+}
+
+async function login() {
+  loginError.value = ''
+  if (!isValidEmail(loginForm.email)) {
     loginError.value = '请输入合法邮箱'
     return
   }
@@ -117,8 +183,83 @@ function login() {
     loginError.value = '密码至少 6 位'
     return
   }
-  userEmail.value = loginForm.email
-  showToast('登录成功，已进入工作台')
+
+  isLoginSubmitting.value = true
+  try {
+    await requestJson(authEndpoints.login, {
+      email: loginForm.email,
+      password: loginForm.password,
+    })
+    userEmail.value = loginForm.email
+    showToast('登录成功，已进入工作台')
+  } catch (error) {
+    if (error instanceof TypeError) {
+      userEmail.value = loginForm.email
+      showToast('后端未连接，已进入本地演示模式')
+    } else {
+      loginError.value = error instanceof Error ? error.message : '登录失败，请稍后再试'
+    }
+  } finally {
+    isLoginSubmitting.value = false
+  }
+}
+
+async function sendRegisterCode() {
+  registerError.value = ''
+  if (!isValidEmail(registerForm.email)) {
+    registerError.value = '请输入合法邮箱'
+    return
+  }
+
+  isCodeSending.value = true
+  try {
+    await requestJson(authEndpoints.sendRegisterCode, {
+      email: registerForm.email,
+    })
+    startCodeCountdown()
+    showToast('验证码已发送，请查收邮箱')
+  } catch (error) {
+    registerError.value = error instanceof Error ? error.message : '验证码发送失败，请稍后再试'
+  } finally {
+    isCodeSending.value = false
+  }
+}
+
+async function register() {
+  registerError.value = ''
+  if (!isValidEmail(registerForm.email)) {
+    registerError.value = '请输入合法邮箱'
+    return
+  }
+  if (!registerForm.code.trim()) {
+    registerError.value = '请输入邮箱验证码'
+    return
+  }
+  if (registerForm.password.length < 6) {
+    registerError.value = '密码至少 6 位'
+    return
+  }
+  if (registerForm.password !== registerForm.confirmPassword) {
+    registerError.value = '两次输入的密码不一致'
+    return
+  }
+
+  isRegisterSubmitting.value = true
+  try {
+    await requestJson(authEndpoints.register, {
+      email: registerForm.email,
+      code: registerForm.code,
+      password: registerForm.password,
+    })
+    loginForm.email = registerForm.email
+    loginForm.password = registerForm.password
+    userEmail.value = registerForm.email
+    showToast('注册成功，已进入工作台')
+  } catch (error) {
+    registerError.value = error instanceof Error ? error.message : '注册失败，请稍后再试'
+  } finally {
+    isRegisterSubmitting.value = false
+  }
 }
 
 function openTab(tab: WorkspaceTab) {
@@ -293,7 +434,10 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => window.addEventListener('keydown', handleKeydown))
-onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown)
+  window.clearInterval(codeTimer)
+})
 </script>
 
 <template>
@@ -321,10 +465,14 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
         </div>
       </div>
 
-      <form id="login-panel" class="login-panel" @submit.prevent="login">
+      <form v-if="authMode === 'login'" id="login-panel" class="login-panel" @submit.prevent="login">
         <div class="panel-title">
           <h2>登录工作台</h2>
-          <span>静态 MVP 演示</span>
+          <span>邮箱密码登录</span>
+        </div>
+        <div class="auth-switch" aria-label="账号入口">
+          <button class="active" type="button">登录</button>
+          <button type="button" @click="switchAuthMode('register')">注册</button>
         </div>
         <label>
           邮箱
@@ -335,7 +483,53 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
           <input v-model="loginForm.password" type="password" placeholder="至少 6 位" autocomplete="current-password" />
         </label>
         <p v-if="loginError" class="form-error">{{ loginError }}</p>
-        <button type="submit" class="primary-button">进入工作台</button>
+        <button type="submit" class="primary-button" :disabled="isLoginSubmitting">
+          {{ isLoginSubmitting ? '登录中...' : '进入工作台' }}
+        </button>
+        <p class="auth-footnote">
+          还没有账号？
+          <button type="button" @click="switchAuthMode('register')">用邮箱注册</button>
+        </p>
+      </form>
+
+      <form v-else id="login-panel" class="login-panel" @submit.prevent="register">
+        <div class="panel-title">
+          <h2>注册账号</h2>
+          <span>邮箱验证码</span>
+        </div>
+        <div class="auth-switch" aria-label="账号入口">
+          <button type="button" @click="switchAuthMode('login')">登录</button>
+          <button class="active" type="button">注册</button>
+        </div>
+        <label>
+          邮箱
+          <input v-model.trim="registerForm.email" type="email" placeholder="you@example.com" autocomplete="email" />
+        </label>
+        <label>
+          邮箱验证码
+          <div class="code-field">
+            <input v-model.trim="registerForm.code" type="text" placeholder="6 位验证码" autocomplete="one-time-code" />
+            <button type="button" :disabled="isCodeSending || codeCountdown > 0" @click="sendRegisterCode">
+              {{ codeCountdown > 0 ? `${codeCountdown}s` : isCodeSending ? '发送中' : '获取验证码' }}
+            </button>
+          </div>
+        </label>
+        <label>
+          设置密码
+          <input v-model="registerForm.password" type="password" placeholder="至少 6 位" autocomplete="new-password" />
+        </label>
+        <label>
+          确认密码
+          <input v-model="registerForm.confirmPassword" type="password" placeholder="再次输入密码" autocomplete="new-password" />
+        </label>
+        <p v-if="registerError" class="form-error">{{ registerError }}</p>
+        <button type="submit" class="primary-button" :disabled="isRegisterSubmitting">
+          {{ isRegisterSubmitting ? '注册中...' : '完成注册' }}
+        </button>
+        <p class="auth-footnote">
+          已经注册过？
+          <button type="button" @click="switchAuthMode('login')">返回登录</button>
+        </p>
       </form>
     </section>
 
