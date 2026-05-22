@@ -3,8 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 type UploadKind = 'resume' | 'questionBank'
 type SessionState = 'draft' | 'running' | 'ended'
-type WorkspaceTab = 'home' | 'resume' | 'knowledge' | 'session'
-type AuthMode = 'login' | 'register'
+type WorkspaceTab = 'resume' | 'knowledge' | 'session'
 
 interface UploadedFile {
   name: string
@@ -31,8 +30,7 @@ const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么
 const authStorageKey = 'miaoshangan_user_email'
 const authEndpoints = {
   login: '/api/auth/login',
-  sendRegisterCode: '/api/auth/email-code/send',
-  register: '/api/auth/register',
+  sendLoginCode: '/api/auth/email-code/send',
 }
 
 interface ApiPayload {
@@ -46,14 +44,7 @@ interface ApiPayload {
 
 const loginForm = reactive({
   email: '',
-  password: '',
-})
-
-const registerForm = reactive({
-  email: '',
   code: '',
-  password: '',
-  confirmPassword: '',
 })
 
 const sessionForm = reactive({
@@ -61,16 +52,13 @@ const sessionForm = reactive({
   role: '后端工程师',
 })
 
-const authMode = ref<AuthMode>('login')
 const userEmail = ref('')
 const loginError = ref('')
-const registerError = ref('')
 const isLoginSubmitting = ref(false)
 const isCodeSending = ref(false)
-const isRegisterSubmitting = ref(false)
 const codeCountdown = ref(0)
 let codeTimer = 0
-const activeTab = ref<WorkspaceTab>('home')
+const activeTab = ref<WorkspaceTab>('resume')
 const isSidebarOpen = ref(false)
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
@@ -111,15 +99,15 @@ const activeTabMeta = computed(() => {
       }
     case 'session':
       return {
-        title: sessionState.value === 'running' ? '面试进行中' : '模拟面试',
+        title: sessionState.value === 'running' ? '面试进行中' : '我的面试',
         subtitle: sessionState.value === 'running' ? '中间显示 AI 生成答案，右侧显示对话内容。' : '创建一个会话后进入答题流。',
         hint: sessionState.value === 'running' ? '正在面试' : '等待你开始第一场面试',
       }
     default:
       return {
-        title: '主页',
-        subtitle: '先准备资料，再进入模拟面试。',
-        hint: '没有内容时也保留空状态交互。',
+        title: '我的简历',
+        subtitle: '上传、替换、删除简历文件，准备回答依据。',
+        hint: resume.value ? '简历已上传' : '当前没有简历文件',
       }
   }
 })
@@ -197,12 +185,6 @@ function startCodeCountdown() {
   }, 1000)
 }
 
-function switchAuthMode(mode: AuthMode) {
-  authMode.value = mode
-  loginError.value = ''
-  registerError.value = ''
-}
-
 function persistLogin(email: string) {
   userEmail.value = email
   try {
@@ -221,7 +203,7 @@ function restoreLogin() {
   }
   if (storedEmail && isValidEmail(storedEmail)) {
     userEmail.value = storedEmail
-    activeTab.value = 'home'
+    activeTab.value = 'resume'
   }
 }
 
@@ -241,8 +223,8 @@ async function login() {
     loginError.value = '请输入合法邮箱'
     return
   }
-  if (loginForm.password.length < 6) {
-    loginError.value = '密码至少 6 位'
+  if (!loginForm.code.trim()) {
+    loginError.value = '请输入邮箱验证码'
     return
   }
 
@@ -250,7 +232,7 @@ async function login() {
   try {
     await requestJson(authEndpoints.login, {
       email: loginForm.email,
-      password: loginForm.password,
+      code: loginForm.code.trim(),
     })
     persistLogin(loginForm.email)
     showToast('登录成功，已进入工作台')
@@ -266,61 +248,24 @@ async function login() {
   }
 }
 
-async function sendRegisterCode() {
-  registerError.value = ''
-  if (!isValidEmail(registerForm.email)) {
-    registerError.value = '请输入合法邮箱'
+async function sendLoginCode() {
+  loginError.value = ''
+  if (!isValidEmail(loginForm.email)) {
+    loginError.value = '请输入合法邮箱'
     return
   }
 
   isCodeSending.value = true
   try {
-    await requestJson(authEndpoints.sendRegisterCode, {
-      email: registerForm.email,
+    await requestJson(authEndpoints.sendLoginCode, {
+      email: loginForm.email,
     })
     startCodeCountdown()
     showToast('验证码已发送，请查收邮箱')
   } catch (error) {
-    registerError.value = error instanceof Error ? error.message : '验证码发送失败，请稍后再试'
+    loginError.value = error instanceof Error ? error.message : '验证码发送失败，请稍后再试'
   } finally {
     isCodeSending.value = false
-  }
-}
-
-async function register() {
-  registerError.value = ''
-  if (!isValidEmail(registerForm.email)) {
-    registerError.value = '请输入合法邮箱'
-    return
-  }
-  if (!registerForm.code.trim()) {
-    registerError.value = '请输入邮箱验证码'
-    return
-  }
-  if (registerForm.password.length < 6) {
-    registerError.value = '密码至少 6 位'
-    return
-  }
-  if (registerForm.password !== registerForm.confirmPassword) {
-    registerError.value = '两次输入的密码不一致'
-    return
-  }
-
-  isRegisterSubmitting.value = true
-  try {
-    await requestJson(authEndpoints.register, {
-      email: registerForm.email,
-      code: registerForm.code,
-      password: registerForm.password,
-    })
-    loginForm.email = registerForm.email
-    loginForm.password = registerForm.password
-    authMode.value = 'login'
-    showToast('注册成功，请登录')
-  } catch (error) {
-    registerError.value = error instanceof Error ? error.message : '注册失败，请稍后再试'
-  } finally {
-    isRegisterSubmitting.value = false
   }
 }
 
@@ -388,7 +333,7 @@ function createSession() {
   sessionState.value = 'running'
   activeTab.value = 'session'
   answer.value = null
-  showToast('模拟面试已创建')
+  showToast('我的面试已创建')
 }
 
 function splitSentences(text: string) {
@@ -420,7 +365,7 @@ function recognizeQuestions(text: string) {
 
 function appendChat() {
   if (!isRunning.value) {
-    showToast(sessionState.value === 'ended' ? '面试已结束，不能继续追加内容' : '请先创建模拟面试')
+    showToast(sessionState.value === 'ended' ? '面试已结束，不能继续追加内容' : '请先创建我的面试')
     return
   }
   if (!chatDraft.value.trim()) {
@@ -439,7 +384,7 @@ function selectQuestion(question: Question) {
 
 function generateAnswer() {
   if (!isRunning.value) {
-    showToast(sessionState.value === 'ended' ? '面试已结束，不能继续生成回答' : '请先创建模拟面试')
+    showToast(sessionState.value === 'ended' ? '面试已结束，不能继续生成回答' : '请先创建我的面试')
     return
   }
   if (!currentQuestion.value) {
@@ -478,13 +423,13 @@ function generateAnswer() {
 function endSession() {
   if (sessionState.value !== 'running') return
   sessionState.value = 'ended'
-  activeTab.value = 'home'
+  activeTab.value = 'session'
   showToast('当前面试已结束')
 }
 
 function resetDemo() {
   sessionState.value = 'draft'
-  activeTab.value = 'home'
+  activeTab.value = 'session'
   chatLog.value = ''
   chatDraft.value = '面试官：请介绍一下你最近做过的高并发项目？\n面试官：为什么你们当时选择消息队列削峰？'
   questions.value = []
@@ -514,90 +459,52 @@ onUnmounted(() => {
     <section v-if="!isLoggedIn" class="login-view">
       <nav class="public-nav">
         <div class="brand-logo">
-          <span class="logo-mark">面</span>
-          <strong>秒上岸</strong>
+          <span class="logo-mark">秒上岸</span>
         </div>
         <div class="public-links">
-          <span>AI面试助手</span>
-          <span>题库资料</span>
+          <span>邮箱验证码登录</span>
           <span>简历关联</span>
+          <span>题库辅助</span>
         </div>
       </nav>
 
       <div class="hero-copy">
-        <h1><span>AI 面试助手</span><br />助你快速组织回答</h1>
-        <p>上传简历和题库，在面试聊天里自动识别问题，按下 Ctrl + Enter 即可生成可直接口述的回答建议。</p>
+        <h1><span>AI 面试助手</span><br />用邮箱验证码直接进入工作台</h1>
+        <p>登录后即可上传简历和题库，在面试聊天里自动识别问题，并生成更贴近你经历的回答建议。</p>
         <div class="hero-actions">
           <a href="#login-panel" class="primary-button">免费开始</a>
           <span>支持 PDF / DOC / DOCX 资料</span>
         </div>
       </div>
 
-      <form v-if="authMode === 'login'" id="login-panel" class="login-panel" @submit.prevent="login">
+      <form id="login-panel" class="login-panel auth-panel" @submit.prevent="login">
         <div class="panel-title">
-          <h2>登录工作台</h2>
-          <span>邮箱密码登录</span>
+          <h2>邮箱验证码登录</h2>
+          <span>无需注册，直接登录</span>
         </div>
-        <div class="auth-switch" aria-label="账号入口">
-          <button class="active" type="button">登录</button>
-          <button type="button" @click="switchAuthMode('register')">注册</button>
+        <div class="auth-steps" aria-hidden="true">
+          <span class="step active">1</span>
+          <span class="step-line"></span>
+          <span class="step">2</span>
         </div>
         <label>
           邮箱
-          <input v-model.trim="loginForm.email" type="email" placeholder="you@example.com" autocomplete="email" />
+          <input v-model.trim="loginForm.email" type="email" placeholder="输入您的邮箱" autocomplete="email" />
         </label>
         <label>
-          密码
-          <input v-model="loginForm.password" type="password" placeholder="至少 6 位" autocomplete="current-password" />
+          验证码
+          <div class="code-field">
+            <input v-model.trim="loginForm.code" type="text" placeholder="输入邮箱验证码" autocomplete="one-time-code" />
+            <button type="button" :disabled="isCodeSending || codeCountdown > 0" @click="sendLoginCode">
+              {{ codeCountdown > 0 ? `${codeCountdown}s` : isCodeSending ? '发送中' : '获取验证码' }}
+            </button>
+          </div>
         </label>
         <p v-if="loginError" class="form-error">{{ loginError }}</p>
         <button type="submit" class="primary-button" :disabled="isLoginSubmitting">
           {{ isLoginSubmitting ? '登录中...' : '进入工作台' }}
         </button>
-        <p class="auth-footnote">
-          还没有账号？
-          <button type="button" @click="switchAuthMode('register')">用邮箱注册</button>
-        </p>
-      </form>
-
-      <form v-else id="login-panel" class="login-panel" @submit.prevent="register">
-        <div class="panel-title">
-          <h2>注册账号</h2>
-          <span>邮箱验证码</span>
-        </div>
-        <div class="auth-switch" aria-label="账号入口">
-          <button type="button" @click="switchAuthMode('login')">登录</button>
-          <button class="active" type="button">注册</button>
-        </div>
-        <label>
-          邮箱
-          <input v-model.trim="registerForm.email" type="email" placeholder="you@example.com" autocomplete="email" />
-        </label>
-        <label>
-          邮箱验证码
-          <div class="code-field">
-            <input v-model.trim="registerForm.code" type="text" placeholder="6 位验证码" autocomplete="one-time-code" />
-            <button type="button" :disabled="isCodeSending || codeCountdown > 0" @click="sendRegisterCode">
-              {{ codeCountdown > 0 ? `${codeCountdown}s` : isCodeSending ? '发送中' : '获取验证码' }}
-            </button>
-          </div>
-        </label>
-        <label>
-          设置密码
-          <input v-model="registerForm.password" type="password" placeholder="至少 6 位" autocomplete="new-password" />
-        </label>
-        <label>
-          确认密码
-          <input v-model="registerForm.confirmPassword" type="password" placeholder="再次输入密码" autocomplete="new-password" />
-        </label>
-        <p v-if="registerError" class="form-error">{{ registerError }}</p>
-        <button type="submit" class="primary-button" :disabled="isRegisterSubmitting">
-          {{ isRegisterSubmitting ? '注册中...' : '完成注册' }}
-        </button>
-        <p class="auth-footnote">
-          已经注册过？
-          <button type="button" @click="switchAuthMode('login')">返回登录</button>
-        </p>
+        <p class="auth-footnote">验证码会发送到你的邮箱，登录后自动进入工作台。</p>
       </form>
     </section>
 
@@ -607,13 +514,12 @@ onUnmounted(() => {
           菜单
         </button>
         <div class="brand-logo">
-          <span class="logo-mark">面</span>
-          <strong>秒上岸</strong>
+          <span class="logo-mark">秒上岸</span>
         </div>
         <div class="top-nav">
           <button class="nav-link active" type="button">AI面试助手</button>
           <button class="nav-link" type="button">我的资料</button>
-          <button class="nav-link" type="button">模拟面试</button>
+          <button class="nav-link" type="button">我的面试</button>
         </div>
         <div class="user-chip">
           <span>{{ userEmail }}</span>
@@ -629,10 +535,9 @@ onUnmounted(() => {
             <button type="button" aria-label="关闭菜单" @click="isSidebarOpen = false">×</button>
           </div>
           <div class="sidebar-group">
-            <button class="sidebar-item" :class="{ active: activeTab === 'home' }" @click="openTab('home')">主页</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'resume' }" @click="openTab('resume')">我的简历</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'knowledge' }" @click="openTab('knowledge')">题库资料</button>
-            <button class="sidebar-item" :class="{ active: activeTab === 'session' }" @click="openTab('session')">模拟面试</button>
+            <button class="sidebar-item" :class="{ active: activeTab === 'session' }" @click="openTab('session')">我的面试</button>
           </div>
           <div class="progress-card">
             <strong>准备进度</strong>
@@ -653,13 +558,8 @@ onUnmounted(() => {
             <span class="status-pill draft">{{ activeTabMeta.hint }}</span>
           </div>
 
-          <div v-if="activeTab === 'home'" class="empty-card">
-            <strong>主页</strong>
-            <p>这里展示整体准备状态。进入左侧不同菜单后，主区域只保留对应功能内容。</p>
-          </div>
-
-          <div v-if="activeTab !== 'session'" class="setup-band" :class="{ single: activeTab !== 'home' }">
-            <div v-if="activeTab === 'home' || activeTab === 'resume'" class="setup-block">
+          <div v-if="activeTab !== 'session'" class="setup-band single">
+            <div v-if="activeTab === 'resume'" class="setup-block">
               <div class="setup-heading">
                 <strong>简历</strong>
                 <span>{{ resume ? '已准备' : '未上传' }}</span>
@@ -676,7 +576,7 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-if="activeTab === 'home' || activeTab === 'knowledge'" class="setup-block">
+            <div v-if="activeTab === 'knowledge'" class="setup-block">
               <div class="setup-heading">
                 <strong>题库</strong>
                 <span>{{ questionBank ? '已准备' : '可选' }}</span>
@@ -718,11 +618,10 @@ onUnmounted(() => {
         </section>
 
         <section v-else class="session-main">
-          <div class="stage-hero session-hero">
+          <div class="session-toolbar">
             <div>
               <span class="eyebrow">秒上岸工作台</span>
-              <h1>面试进行中</h1>
-              <p>左侧是功能导航，中间是 AI 生成的答案，右侧是对话和问题列表。</p>
+              <strong>我的面试</strong>
             </div>
             <span class="status-pill running">进行中</span>
           </div>
@@ -730,7 +629,7 @@ onUnmounted(() => {
           <div class="session-focus-grid">
             <section class="focus-answer">
               <div class="panel-title">
-                <h2>AI 生产的答案</h2>
+                <h2>问题答案</h2>
                 <span>{{ currentQuestion ? '已锁定当前问题' : '等待识别问题' }}</span>
               </div>
 
@@ -749,7 +648,7 @@ onUnmounted(() => {
               </div>
 
               <div v-else class="empty-answer">
-                <strong>这里会显示 AI 生产的答案</strong>
+                <strong>这里会显示问题答案</strong>
                 <p>当右侧识别到问题后，这一栏会变成最醒目的回答结果区。</p>
               </div>
             </section>
