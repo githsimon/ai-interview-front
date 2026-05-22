@@ -394,7 +394,8 @@ textarea:focus {
   display: grid;
   grid-template-columns: 230px minmax(0, 1fr) 360px;
   gap: 18px;
-  width: min(1480px, calc(100% - 32px));
+  width: calc(100% - 32px);
+  max-width: none;
   margin: 0 auto;
   padding: 18px 0 28px;
 }
