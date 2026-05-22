@@ -28,6 +28,7 @@ interface Answer {
 
 const acceptedExtensions = ['pdf', 'doc', 'docx']
 const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么', '如何', '是否', '有没有', '能不能', '请描述']
+const authStorageKey = 'miaoshangan_user_email'
 const authEndpoints = {
   login: '/api/auth/login',
   sendRegisterCode: '/api/auth/email-code/send',
@@ -70,6 +71,7 @@ const isRegisterSubmitting = ref(false)
 const codeCountdown = ref(0)
 let codeTimer = 0
 const activeTab = ref<WorkspaceTab>('home')
+const isSidebarOpen = ref(false)
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
 const sessionState = ref<SessionState>('draft')
@@ -201,6 +203,38 @@ function switchAuthMode(mode: AuthMode) {
   registerError.value = ''
 }
 
+function persistLogin(email: string) {
+  userEmail.value = email
+  try {
+    window.localStorage.setItem(authStorageKey, email)
+  } catch {
+    // 浏览器禁用本地存储时，仍保留当前会话内登录态。
+  }
+}
+
+function restoreLogin() {
+  let storedEmail = ''
+  try {
+    storedEmail = window.localStorage.getItem(authStorageKey) ?? ''
+  } catch {
+    storedEmail = ''
+  }
+  if (storedEmail && isValidEmail(storedEmail)) {
+    userEmail.value = storedEmail
+    activeTab.value = 'home'
+  }
+}
+
+function logout() {
+  userEmail.value = ''
+  isSidebarOpen.value = false
+  try {
+    window.localStorage.removeItem(authStorageKey)
+  } catch {
+    // 忽略存储清理失败，当前会话状态已经退出。
+  }
+}
+
 async function login() {
   loginError.value = ''
   if (!isValidEmail(loginForm.email)) {
@@ -218,11 +252,11 @@ async function login() {
       email: loginForm.email,
       password: loginForm.password,
     })
-    userEmail.value = loginForm.email
+    persistLogin(loginForm.email)
     showToast('登录成功，已进入工作台')
   } catch (error) {
     if (error instanceof TypeError) {
-      userEmail.value = loginForm.email
+      persistLogin(loginForm.email)
       showToast('后端未连接，已进入本地演示模式')
     } else {
       loginError.value = error instanceof Error ? error.message : '登录失败，请稍后再试'
@@ -292,6 +326,10 @@ async function register() {
 
 function openTab(tab: WorkspaceTab) {
   activeTab.value = tab
+}
+
+function toggleSidebar() {
+  isSidebarOpen.value = !isSidebarOpen.value
 }
 
 function uploadFile(kind: UploadKind, event: Event) {
@@ -461,7 +499,10 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', handleKeydown))
+onMounted(() => {
+  restoreLogin()
+  window.addEventListener('keydown', handleKeydown)
+})
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.clearInterval(codeTimer)
@@ -469,7 +510,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="shell">
+  <main class="shell" data-theme="gitee-night">
     <section v-if="!isLoggedIn" class="login-view">
       <nav class="public-nav">
         <div class="brand-logo">
@@ -562,6 +603,9 @@ onUnmounted(() => {
 
     <section v-else class="workspace">
       <header class="topbar">
+        <button class="menu-button" type="button" :aria-expanded="isSidebarOpen" aria-controls="workspace-sidebar" @click="toggleSidebar">
+          菜单
+        </button>
         <div class="brand-logo">
           <span class="logo-mark">面</span>
           <strong>秒上岸</strong>
@@ -573,12 +617,17 @@ onUnmounted(() => {
         </div>
         <div class="user-chip">
           <span>{{ userEmail }}</span>
-          <button @click="userEmail = ''">退出</button>
+          <button @click="logout">退出</button>
         </div>
       </header>
 
       <div class="app-frame">
-        <aside class="app-sidebar">
+        <button v-if="isSidebarOpen" class="sidebar-scrim" type="button" aria-label="关闭菜单" @click="isSidebarOpen = false"></button>
+        <aside id="workspace-sidebar" class="app-sidebar" :class="{ open: isSidebarOpen }">
+          <div class="sidebar-mobile-head">
+            <strong>功能菜单</strong>
+            <button type="button" aria-label="关闭菜单" @click="isSidebarOpen = false">×</button>
+          </div>
           <div class="sidebar-group">
             <button class="sidebar-item" :class="{ active: activeTab === 'home' }" @click="openTab('home')">主页</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'resume' }" @click="openTab('resume')">我的简历</button>
@@ -604,16 +653,13 @@ onUnmounted(() => {
             <span class="status-pill draft">{{ activeTabMeta.hint }}</span>
           </div>
 
-          <div class="empty-card">
-            <strong>{{ activeTabMeta.title }}</strong>
-            <p v-if="activeTab === 'home'">这里是主页空状态。左侧 tab 可以真正切换到不同区域，方便你验证交互链路。</p>
-            <p v-else-if="activeTab === 'resume'">{{ resume ? '这里会显示简历上传后的状态卡片。' : '这里是简历页空状态，可以放上传按钮和解析提示。' }}</p>
-            <p v-else-if="activeTab === 'knowledge'">{{ questionBank ? '这里会显示题库上传后的状态卡片。' : '这里是题库页空状态，可以放上传按钮和说明。' }}</p>
-            <p v-else-if="activeTab === 'session'">请先创建面试，进入三栏的面试中布局。</p>
+          <div v-if="activeTab === 'home'" class="empty-card">
+            <strong>主页</strong>
+            <p>这里展示整体准备状态。进入左侧不同菜单后，主区域只保留对应功能内容。</p>
           </div>
 
-          <div class="setup-band">
-            <div class="setup-block">
+          <div v-if="activeTab !== 'session'" class="setup-band" :class="{ single: activeTab !== 'home' }">
+            <div v-if="activeTab === 'home' || activeTab === 'resume'" class="setup-block">
               <div class="setup-heading">
                 <strong>简历</strong>
                 <span>{{ resume ? '已准备' : '未上传' }}</span>
@@ -630,7 +676,7 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div class="setup-block">
+            <div v-if="activeTab === 'home' || activeTab === 'knowledge'" class="setup-block">
               <div class="setup-heading">
                 <strong>题库</strong>
                 <span>{{ questionBank ? '已准备' : '可选' }}</span>
@@ -648,12 +694,12 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <section class="session-panel">
-          <div class="session-form">
-            <div>
-              <label>
-                面试名称
-                <input v-model.trim="sessionForm.title" :disabled="isRunning" />
+          <section v-if="activeTab === 'session'" class="session-panel">
+            <div class="session-form">
+              <div>
+                <label>
+                  面试名称
+                  <input v-model.trim="sessionForm.title" :disabled="isRunning" />
                 </label>
               </div>
               <div>
