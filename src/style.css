@@ -478,6 +478,7 @@ textarea:focus {
 }
 
 .session-main {
+  grid-column: 2 / -1;
   min-width: 0;
 }
 
@@ -863,7 +864,7 @@ textarea:focus {
 
 .session-focus-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr) minmax(300px, 0.7fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -1131,10 +1132,6 @@ textarea:focus {
     grid-column: 1 / -1;
     min-height: auto;
   }
-
-  .session-focus-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 920px) {
@@ -1164,8 +1161,12 @@ textarea:focus {
     grid-template-columns: 1fr;
   }
 
+  .session-main {
+    grid-column: 1;
+  }
+
   .app-frame {
-    width: min(100% - 24px, 720px);
+    width: calc(100% - 24px);
     padding-top: 14px;
   }
 
