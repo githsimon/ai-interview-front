@@ -118,21 +118,6 @@ textarea:disabled {
   padding-bottom: 28px;
 }
 
-.launch-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 40px;
-  padding: 0 16px;
-  border: 1px solid rgba(255, 255, 255, 0.9);
-  border-radius: 999px;
-  color: #2563eb;
-  background: rgba(255, 255, 255, 0.74);
-  box-shadow: 0 12px 34px rgba(31, 41, 55, 0.08);
-  font-size: 14px;
-  font-weight: 900;
-  text-decoration: none;
-}
-
 .hero-copy h1 {
   max-width: 720px;
   margin: 28px 0 0;

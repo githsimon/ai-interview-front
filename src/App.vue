@@ -30,8 +30,17 @@ const acceptedExtensions = ['pdf', 'doc', 'docx']
 const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么', '如何', '是否', '有没有', '能不能', '请描述']
 const authEndpoints = {
   login: '/api/auth/login',
-  sendRegisterCode: '/api/auth/register/code',
+  sendRegisterCode: '/api/auth/email-code/send',
   register: '/api/auth/register',
+}
+
+interface ApiPayload {
+  code?: number | string
+  message?: string
+  msg?: string
+  error?: string
+  success?: boolean
+  data?: unknown
 }
 
 const loginForm = reactive({
@@ -131,6 +140,22 @@ function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 }
 
+function getApiMessage(data: unknown) {
+  if (!data || typeof data !== 'object') return ''
+  const payload = data as ApiPayload
+  return payload.message || payload.msg || payload.error || ''
+}
+
+function isBusinessError(data: unknown) {
+  if (!data || typeof data !== 'object') return false
+  const payload = data as ApiPayload
+  if (payload.success === false) return true
+  if (payload.code === undefined || payload.code === null) return false
+
+  const code = String(payload.code)
+  return !['0', '200', 'success', 'SUCCESS'].includes(code)
+}
+
 async function requestJson<T>(url: string, body: Record<string, string>) {
   const response = await fetch(url, {
     method: 'POST',
@@ -148,9 +173,12 @@ async function requestJson<T>(url: string, body: Record<string, string>) {
   }
 
   if (!response.ok) {
-    const payload = data && typeof data === 'object' ? (data as { message?: string; msg?: string }) : null
-    const message = payload?.message || payload?.msg || ''
+    const message = getApiMessage(data)
     throw new Error(message || '请求失败，请稍后再试')
+  }
+
+  if (isBusinessError(data)) {
+    throw new Error(getApiMessage(data) || '请求失败，请稍后再试')
   }
 
   return data as T
@@ -253,8 +281,8 @@ async function register() {
     })
     loginForm.email = registerForm.email
     loginForm.password = registerForm.password
-    userEmail.value = registerForm.email
-    showToast('注册成功，已进入工作台')
+    authMode.value = 'login'
+    showToast('注册成功，请登录')
   } catch (error) {
     registerError.value = error instanceof Error ? error.message : '注册失败，请稍后再试'
   } finally {
@@ -456,7 +484,6 @@ onUnmounted(() => {
       </nav>
 
       <div class="hero-copy">
-        <a class="launch-badge" href="#login-panel">New · 秒上岸 MVP</a>
         <h1><span>AI 面试助手</span><br />助你快速组织回答</h1>
         <p>上传简历和题库，在面试聊天里自动识别问题，按下 Ctrl + Enter 即可生成可直接口述的回答建议。</p>
         <div class="hero-actions">
