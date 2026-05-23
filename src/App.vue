@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 type UploadKind = 'resume' | 'questionBank'
 type SessionState = 'draft' | 'running' | 'ended'
-type WorkspaceTab = 'resume' | 'knowledge' | 'session'
-
+type WorkspaceTab = 'resume' | 'knowledge' | 'session' | 'interview'
+type InterviewMode = 'mobile' | 'desktop'
+type QuickAnswerSource = 'shortcut' | 'sentence' | 'button'
+type SpeechPermissionState = 'idle' | 'requesting' | 'granted' | 'denied' | 'unsupported'
+type AsrStatus = 'idle' | 'connecting' | 'authenticating' | 'ready' | 'live' | 'stopping' | 'error' | 'closed'
+type MicMonitorState = 'idle' | 'requesting' | 'active' | 'denied' | 'unsupported'
 interface UploadedFile {
   name: string
   uploadedAt: string
@@ -18,19 +22,84 @@ interface Question {
   sourceIndex: number
 }
 
-interface Answer {
+interface AnswerPage {
+  id: number
   question: string
   basis: string
-  bullets: string[]
-  script: string
+  answerPoints: string[]
+  followUpTips: string[]
+  generatedAnswer: string
+  createdAt: string
+  source: QuickAnswerSource
+}
+
+interface InterviewLine {
+  id: number
+  text: string
+  source: 'manual' | 'speech'
+  createdAt: string
+}
+
+interface InterviewAnswerRequest {
+  sessionId: string
+  question: string
+  rawChatText: string
+  source: QuickAnswerSource
+  mode: InterviewMode
+  audioMode: 'microphone'
+  resumeFileName?: string
+  questionBankFileName?: string
+}
+
+interface InterviewAnswerResponse {
+  detectedQuestion?: string
+  generatedAnswer?: string
+  answer?: string
+  answerPoints?: string[]
+  followUpTips?: string[]
+  basis?: string
+}
+
+interface AuthResponseData {
+  token?: string
+}
+
+interface AsrClientMessage {
+  command: 'AUTH' | 'START' | 'STOP'
+  token?: string
+  requestId?: string
+}
+
+interface AsrServerMessage {
+  type?: 'AUTH_OK' | 'AUTH_FAILED' | 'READY' | 'PARTIAL' | 'FINAL' | 'ERROR' | 'CLOSED'
+  text?: string
+  finalResult?: boolean
+  requestId?: string
+  message?: string
+}
+
+declare global {
+  interface Window {
+    webkitAudioContext?: typeof AudioContext
+  }
 }
 
 const acceptedExtensions = ['pdf', 'doc', 'docx']
 const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么', '如何', '是否', '有没有', '能不能', '请描述']
+const speechNoiseWords = ['嗯', '啊', '呃', '额', '喂', '哦', '噢', '哎', '唉', '诶', '哈']
 const authStorageKey = 'miaoshangan_user_email'
+const authTokenStorageKey = 'miaoshangan_auth_token'
+const asrSampleRate = 16000
+const asrFrameSize = 4096
+const asrEndpoint = '/ws/asr'
+const asrStopGraceMs = 3000
 const authEndpoints = {
   login: '/api/auth/login',
   sendLoginCode: '/api/auth/email-code/send',
+}
+
+const interviewEndpoints = {
+  answer: (sessionId: string) => `/api/interview-sessions/${encodeURIComponent(sessionId)}/answer`,
 }
 
 interface ApiPayload {
@@ -68,20 +137,101 @@ const chatLog = ref('')
 const questions = ref<Question[]>([])
 const selectedQuestionId = ref<number | null>(null)
 const isGenerating = ref(false)
-const answer = ref<Answer | null>(null)
+const answerPages = ref<AnswerPage[]>([])
+const activeAnswerIndex = ref(-1)
+const interviewLines = ref<InterviewLine[]>([])
+const selectedLineId = ref<number | null>(null)
+const interviewSessionId = ref('local-session-id')
+const interviewMode = ref<InterviewMode>('desktop')
+const showInterviewSetup = ref(false)
+const hasSeenInterviewSetup = ref(false)
+const speechPermissionState = ref<SpeechPermissionState>('idle')
+const isListening = ref(false)
+const speechInterimText = ref('')
+const isSpeechStarting = ref(false)
+const asrStatus = ref<AsrStatus>('idle')
+const asrError = ref('')
+const speechPendingLabel = ref('正在识别')
+const viewportWidth = ref(1280)
 const toast = ref('')
 const shortcutPulse = ref(false)
+const transcriptPanelRef = ref<HTMLElement | null>(null)
+const editingLineId = ref<number | null>(null)
+const editingLineText = ref('')
+const micLevel = ref(0)
+const micMonitorState = ref<MicMonitorState>('idle')
+const micMonitorStartedAt = ref(0)
+const lastSpeechTextAt = ref(0)
+const micStatusTick = ref(0)
+let micStream: MediaStream | null = null
+let audioContext: AudioContext | null = null
+let audioAnalyser: AnalyserNode | null = null
+let audioProcessor: ScriptProcessorNode | null = null
+let audioLevelFrame = 0
+let micStatusTimer = 0
+let asrStopTimer = 0
+let asrStartVersion = 0
+let asrSocket: WebSocket | null = null
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
 const isRunning = computed(() => sessionState.value === 'running')
-const currentQuestion = computed(() => {
-  if (selectedQuestionId.value === null) {
-    return questions.value.at(-1) ?? null
-  }
-  return questions.value.find((item) => item.id === selectedQuestionId.value) ?? null
+const isInterviewPage = computed(() => activeTab.value === 'interview')
+const isMobileViewport = computed(() => viewportWidth.value <= 760)
+const selectedLine = computed(() => interviewLines.value.find((line) => line.id === selectedLineId.value) ?? null)
+const rawInterviewText = computed(() => interviewLines.value.map((line) => line.text).join('\n'))
+const currentAnswerPage = computed(() => {
+  if (activeAnswerIndex.value < 0) return null
+  return answerPages.value[activeAnswerIndex.value] ?? null
 })
+const quickAnswerLabel = computed(() => (isMobileViewport.value ? '快答' : '快答 Ctrl + Enter'))
+const interviewAudioStatus = computed(() => {
+  if (sessionState.value === 'ended') return '已结束'
+  if (asrStatus.value === 'connecting' || asrStatus.value === 'authenticating') return '正在连接实时听写'
+  if (asrStatus.value === 'ready') return '听写通道已就绪'
+  if (isListening.value) {
+    return interviewMode.value === 'mobile'
+      ? '正在通过电脑麦克风流式识别手机外放声音'
+      : '正在通过后端流式识别麦克风声音'
+  }
+  if (asrStatus.value === 'error') return asrError.value || '实时听写连接异常'
+  return interviewMode.value === 'mobile' ? '手机面试 · 电脑麦克风流式识别外放' : '浏览器模式 · 后端实时听写'
+})
+const interviewModeTip = computed(() => (
+  interviewMode.value === 'mobile'
+    ? '手机靠近电脑麦克风 20-40cm，音量 60%-80%，扬声器朝向电脑并保持环境安静。'
+    : 'AI会智能纠错并理解真实意图，识别小错无妨，放心点击快答'
+))
+const micMonitorVisible = computed(() => interviewMode.value === 'mobile' || isListening.value)
+const micLevelWidth = computed(() => `${Math.max(isListening.value ? 5 : 3, Math.min(micLevel.value, 100))}%`)
+const micStatusTone = computed(() => {
+  if (micMonitorState.value === 'denied' || micMonitorState.value === 'unsupported') return 'error'
+  if (!isListening.value) return 'idle'
+  if (micMonitorState.value !== 'active') return 'idle'
+  if (micLevel.value < 6) return 'quiet'
+  if (micLevel.value < 16) return 'weak'
+  return 'active'
+})
+const micStatusText = computed(() => {
+  micStatusTick.value
+  if (!isListening.value) {
+    if (asrStatus.value === 'error') return asrError.value || '实时听写连接异常，请重新开始'
+    return interviewMode.value === 'mobile' ? '开始识别后会检测电脑麦克风是否收到手机外放声音' : '开始识别后会显示麦克风输入强度'
+  }
+  if (asrStatus.value === 'connecting') return '正在连接后端实时听写通道...'
+  if (asrStatus.value === 'authenticating') return '正在完成实时听写鉴权...'
+  if (micMonitorState.value === 'requesting') return '正在检查电脑麦克风输入...'
+  if (micMonitorState.value === 'unsupported') return '当前浏览器无法检测麦克风音量，请检查浏览器和系统输入设备'
+  if (micMonitorState.value === 'denied') return '麦克风未授权或被占用，请检查浏览器权限和系统输入设备'
+  if (micMonitorState.value !== 'active') return '麦克风输入检测未启动'
 
-const isSessionLive = computed(() => activeTab.value === 'session' && sessionState.value === 'running')
+  const elapsed = Date.now() - micMonitorStartedAt.value
+  const recentSpeech = lastSpeechTextAt.value && Date.now() - lastSpeechTextAt.value < 3000
+  if (recentSpeech) return '已收到后端实时听写文字，输入正常'
+  if (micLevel.value < 6 && elapsed > 8000) return '未检测到明显声音，请确认电脑麦克风选对、手机外放靠近麦克风'
+  if (micLevel.value < 16 && elapsed > 3000) return '声音偏小，请把手机靠近电脑麦克风或提高到 60%-80%'
+  if (micLevel.value >= 16) return '已检测到声音，正在等待后端实时听写结果'
+  return '正在检测麦克风声音...'
+})
 
 const activeTabMeta = computed(() => {
   switch (activeTab.value) {
@@ -100,8 +250,14 @@ const activeTabMeta = computed(() => {
     case 'session':
       return {
         title: sessionState.value === 'running' ? '面试进行中' : '我的面试',
-        subtitle: sessionState.value === 'running' ? '中间显示 AI 生成答案，右侧显示对话内容。' : '创建一个会话后进入答题流。',
+        subtitle: sessionState.value === 'running' ? '进入面试页后可以语音识别、手动输入并快答。' : '创建一个会话后进入答题流。',
         hint: sessionState.value === 'running' ? '正在面试' : '等待你开始第一场面试',
+      }
+    case 'interview':
+      return {
+        title: '我的面试',
+        subtitle: '实时转写面试对话，按单个问题生成分页回答。',
+        hint: '面试页',
       }
     default:
       return {
@@ -146,7 +302,7 @@ function isBusinessError(data: unknown) {
   return !['0', '200', 'success', 'SUCCESS'].includes(code)
 }
 
-async function requestJson<T>(url: string, body: Record<string, string>) {
+async function requestJson<T>(url: string, body: Record<string, unknown>) {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -185,12 +341,21 @@ function startCodeCountdown() {
   }, 1000)
 }
 
-function persistLogin(email: string) {
+function persistLogin(email: string, token = '') {
   userEmail.value = email
   try {
     window.localStorage.setItem(authStorageKey, email)
+    if (token) window.localStorage.setItem(authTokenStorageKey, token)
   } catch {
     // 浏览器禁用本地存储时，仍保留当前会话内登录态。
+  }
+}
+
+function getAuthToken() {
+  try {
+    return window.localStorage.getItem(authTokenStorageKey) ?? ''
+  } catch {
+    return ''
   }
 }
 
@@ -212,6 +377,7 @@ function logout() {
   isSidebarOpen.value = false
   try {
     window.localStorage.removeItem(authStorageKey)
+    window.localStorage.removeItem(authTokenStorageKey)
   } catch {
     // 忽略存储清理失败，当前会话状态已经退出。
   }
@@ -230,11 +396,13 @@ async function login() {
 
   isLoginSubmitting.value = true
   try {
-    await requestJson(authEndpoints.login, {
+    const data = await requestJson<unknown>(authEndpoints.login, {
       email: loginForm.email,
       code: loginForm.code.trim(),
     })
-    persistLogin(loginForm.email)
+    const payload = data && typeof data === 'object' && 'data' in data ? (data as ApiPayload).data : data
+    const authData = (payload && typeof payload === 'object' ? payload : {}) as AuthResponseData
+    persistLogin(loginForm.email, authData.token ?? '')
     showToast('登录成功，已进入工作台')
   } catch (error) {
     if (error instanceof TypeError) {
@@ -270,6 +438,10 @@ async function sendLoginCode() {
 }
 
 function openTab(tab: WorkspaceTab) {
+  if (tab === 'interview') {
+    enterInterviewPage()
+    return
+  }
   activeTab.value = tab
 }
 
@@ -331,8 +503,11 @@ function createSession() {
     return
   }
   sessionState.value = 'running'
-  activeTab.value = 'session'
-  answer.value = null
+  interviewSessionId.value = `local-${Date.now()}`
+  answerPages.value = []
+  activeAnswerIndex.value = -1
+  activeTab.value = 'interview'
+  maybeShowInterviewSetup()
   showToast('我的面试已创建')
 }
 
@@ -344,7 +519,7 @@ function splitSentences(text: string) {
     .filter(Boolean)
 }
 
-function recognizeQuestions(text: string) {
+function recognizeQuestions(text: string, showNoQuestionToast = true) {
   const sentences = splitSentences(text)
   const nextQuestions = sentences
     .map((sentence, index) => ({ sentence, index }))
@@ -358,72 +533,623 @@ function recognizeQuestions(text: string) {
   questions.value = nextQuestions
   selectedQuestionId.value = nextQuestions.at(-1)?.id ?? null
 
-  if (nextQuestions.length === 0) {
+  if (nextQuestions.length === 0 && showNoQuestionToast) {
     showToast('暂未识别到问题，请补充带问号或提问句式的内容')
   }
 }
 
-function appendChat() {
-  if (!isRunning.value) {
-    showToast(sessionState.value === 'ended' ? '面试已结束，不能继续追加内容' : '请先创建我的面试')
+function isQuestionLike(text: string) {
+  return text.includes('？') || text.includes('?') || promptWords.some((word) => text.includes(word))
+}
+
+function formatTime(date = new Date()) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
+function normalizeLineText(text: string) {
+  return text.replace(/^面试官[:：]\s*/, '').trim()
+}
+
+function cleanSpeechChunk(text: string) {
+  return normalizeLineText(text)
+    .replace(/\s+/g, ' ')
+    .replace(/^[。！？!?；;，,、\s]+/g, '')
+    .trim()
+}
+
+function compactSpeechChunk(text: string) {
+  return cleanSpeechChunk(text).replace(/\s+/g, '').replace(/[。！？!?；;，,、]+$/g, '')
+}
+
+function isNoiseChunk(text: string) {
+  const compactText = compactSpeechChunk(text)
+  return Boolean(compactText) && [...compactText].every((char) => speechNoiseWords.includes(char))
+}
+
+function addInterviewText(text: string, source: InterviewLine['source']) {
+  const nextLines = text
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  nextLines.forEach((line, index) => {
+    interviewLines.value.push({
+      id: Date.now() + index,
+      text: normalizeLineText(line),
+      source,
+      createdAt: formatTime(),
+    })
+  })
+
+  const lastQuestion = [...interviewLines.value].reverse().find((line) => isQuestionLike(line.text))
+  selectedLineId.value = lastQuestion?.id ?? interviewLines.value.at(-1)?.id ?? null
+}
+
+async function scrollTranscriptToLatest() {
+  await nextTick()
+  const panel = transcriptPanelRef.value
+  if (!panel) return
+  panel.scrollTo({
+    top: panel.scrollHeight,
+    behavior: 'smooth',
+  })
+}
+
+function enterInterviewPage() {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
     return
   }
+  if (sessionState.value === 'draft') {
+    sessionState.value = 'running'
+    interviewSessionId.value = `local-${Date.now()}`
+  }
+  activeTab.value = 'interview'
+  isSidebarOpen.value = false
+  maybeShowInterviewSetup()
+}
+
+function maybeShowInterviewSetup() {
+  if (!hasSeenInterviewSetup.value) {
+    interviewMode.value = isMobileViewport.value ? 'mobile' : 'desktop'
+    showInterviewSetup.value = true
+    hasSeenInterviewSetup.value = true
+  }
+}
+
+function closeInterviewSetup() {
+  showInterviewSetup.value = false
+}
+
+function getAudioConstraints(): MediaTrackConstraints | boolean {
+  if (interviewMode.value !== 'mobile') return true
+  return {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+    channelCount: 1,
+  }
+}
+
+function updateMicLevel() {
+  if (!audioAnalyser) return
+  const samples = new Uint8Array(audioAnalyser.fftSize)
+  audioAnalyser.getByteTimeDomainData(samples)
+  let sum = 0
+  for (const sample of samples) {
+    const centered = sample - 128
+    sum += centered * centered
+  }
+  const rms = Math.sqrt(sum / samples.length)
+  micLevel.value = Math.min(100, Math.round(rms * 5.8))
+  audioLevelFrame = window.requestAnimationFrame(updateMicLevel)
+}
+
+async function requestMicrophoneAndEnter() {
+  speechPermissionState.value = 'requesting'
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      speechPermissionState.value = 'unsupported'
+      showToast('当前浏览器不支持麦克风授权，可手动输入面试内容')
+      showInterviewSetup.value = false
+      return
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: getAudioConstraints() })
+    stream.getTracks().forEach((track) => track.stop())
+    speechPermissionState.value = 'granted'
+    showInterviewSetup.value = false
+    showToast('麦克风已授权，可以开始语音识别')
+  } catch {
+    speechPermissionState.value = 'denied'
+    showInterviewSetup.value = false
+    showToast('麦克风授权失败，仍可手动输入或粘贴对话')
+  }
+}
+
+function getAsrSocketUrl() {
+  const { protocol, host } = window.location
+  const wsProtocol = protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${wsProtocol}//${host}${asrEndpoint}`
+}
+
+function sendAsrCommand(message: AsrClientMessage, socket = asrSocket) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false
+  socket.send(JSON.stringify(message))
+  return true
+}
+
+function floatToPcm16(samples: Float32Array) {
+  const output = new Int16Array(samples.length)
+  for (let index = 0; index < samples.length; index += 1) {
+    const sample = Math.max(-1, Math.min(1, samples[index]))
+    output[index] = sample < 0 ? sample * 0x8000 : sample * 0x7fff
+  }
+  return output.buffer
+}
+
+function downsampleBuffer(input: Float32Array, inputSampleRate: number) {
+  if (inputSampleRate === asrSampleRate) return input
+  const ratio = inputSampleRate / asrSampleRate
+  const length = Math.round(input.length / ratio)
+  const output = new Float32Array(length)
+  for (let index = 0; index < length; index += 1) {
+    const start = Math.floor(index * ratio)
+    const end = Math.min(Math.floor((index + 1) * ratio), input.length)
+    let sum = 0
+    for (let offset = start; offset < end; offset += 1) sum += input[offset]
+    output[index] = sum / Math.max(1, end - start)
+  }
+  return output
+}
+
+function handleAsrServerMessage(message: AsrServerMessage) {
+  switch (message.type) {
+    case 'AUTH_OK':
+      asrStatus.value = 'ready'
+      sendAsrCommand({ command: 'START', requestId: interviewSessionId.value })
+      return
+    case 'READY':
+      asrStatus.value = 'live'
+      return
+    case 'PARTIAL':
+      applyAsrPartial(message.text ?? '')
+      return
+    case 'FINAL':
+      applyAsrFinal(message.text ?? '')
+      return
+    case 'AUTH_FAILED':
+    case 'ERROR':
+      stopAsrStream(false)
+      asrStatus.value = 'error'
+      asrError.value = message.message || '实时听写异常，请重新开始'
+      showToast(asrError.value)
+      return
+    case 'CLOSED':
+      asrStatus.value = 'closed'
+      window.clearTimeout(asrStopTimer)
+      asrStopTimer = 0
+      closeAsrSocket()
+      return
+    default:
+      return
+  }
+}
+
+function closeAsrSocket(socket = asrSocket) {
+  if (!socket) return
+  if (asrSocket === socket) asrSocket = null
+  if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close()
+}
+
+function applyAsrPartial(text: string) {
+  const cleaned = cleanSpeechChunk(text)
+  if (!cleaned) return
+  speechInterimText.value = cleaned
+  speechPendingLabel.value = '实时听写'
+  lastSpeechTextAt.value = Date.now()
+}
+
+function applyAsrFinal(text: string) {
+  const cleaned = cleanSpeechChunk(text)
+  if (!cleaned || isNoiseChunk(cleaned)) return
+  speechInterimText.value = ''
+  addInterviewText(cleaned, 'speech')
+  syncInterviewTextFromLines(false)
+  lastSpeechTextAt.value = Date.now()
+}
+
+function clearSpeechPendingPreview() {
+  speechInterimText.value = ''
+  speechPendingLabel.value = '正在识别'
+}
+
+async function startMicMonitor() {
+  if (micMonitorState.value === 'active' || micMonitorState.value === 'requesting') return true
+  if (!navigator.mediaDevices?.getUserMedia) {
+    micMonitorState.value = 'unsupported'
+    return false
+  }
+
+  micMonitorState.value = 'requesting'
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: getAudioConstraints() })
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext
+    if (!AudioContextConstructor) {
+      micMonitorState.value = 'unsupported'
+      micStream.getTracks().forEach((track) => track.stop())
+      micStream = null
+      return false
+    }
+
+    audioContext = new AudioContextConstructor()
+    const source = audioContext.createMediaStreamSource(micStream)
+    audioAnalyser = audioContext.createAnalyser()
+    audioAnalyser.fftSize = 1024
+    audioAnalyser.smoothingTimeConstant = 0.72
+    source.connect(audioAnalyser)
+
+    audioProcessor = audioContext.createScriptProcessor(asrFrameSize, 1, 1)
+    audioProcessor.onaudioprocess = (event) => {
+      if (!isListening.value || asrStatus.value !== 'live' || !asrSocket || asrSocket.readyState !== WebSocket.OPEN) return
+      const channel = event.inputBuffer.getChannelData(0)
+      const downsampled = downsampleBuffer(channel, audioContext?.sampleRate ?? asrSampleRate)
+      asrSocket.send(floatToPcm16(downsampled))
+    }
+    source.connect(audioProcessor)
+    audioProcessor.connect(audioContext.destination)
+
+    micLevel.value = 0
+    micMonitorStartedAt.value = Date.now()
+    micMonitorState.value = 'active'
+    window.cancelAnimationFrame(audioLevelFrame)
+    audioLevelFrame = window.requestAnimationFrame(updateMicLevel)
+    window.clearInterval(micStatusTimer)
+    micStatusTimer = window.setInterval(() => {
+      micStatusTick.value += 1
+    }, 1000)
+    return true
+  } catch {
+    stopMicMonitor()
+    micMonitorState.value = 'denied'
+    return false
+  }
+}
+
+function stopMicMonitor() {
+  window.cancelAnimationFrame(audioLevelFrame)
+  audioLevelFrame = 0
+  window.clearInterval(micStatusTimer)
+  micStatusTimer = 0
+  if (audioProcessor) {
+    audioProcessor.onaudioprocess = null
+    audioProcessor.disconnect()
+  }
+  audioProcessor = null
+  micStream?.getTracks().forEach((track) => track.stop())
+  micStream = null
+  void audioContext?.close()
+  audioContext = null
+  audioAnalyser = null
+  micLevel.value = 0
+  micMonitorState.value = 'idle'
+  micMonitorStartedAt.value = 0
+}
+
+async function startAsrSocket(token: string) {
+  asrStartVersion += 1
+  const startVersion = asrStartVersion
+  closeAsrSocket()
+  window.clearTimeout(asrStopTimer)
+  asrStopTimer = 0
+  asrStatus.value = 'connecting'
+  asrError.value = ''
+
+  await new Promise<void>((resolve, reject) => {
+    let isSettled = false
+    const socket = new WebSocket(getAsrSocketUrl())
+    asrSocket = socket
+
+    const settleReady = () => {
+      isSettled = true
+      resolve()
+    }
+
+    const failStartup = (message: string) => {
+      isSettled = true
+      closeAsrSocket(socket)
+      reject(new Error(message))
+    }
+
+    socket.onopen = () => {
+      if (asrSocket !== socket || asrStartVersion !== startVersion) return
+      asrStatus.value = 'authenticating'
+      sendAsrCommand({ command: 'AUTH', token, requestId: interviewSessionId.value }, socket)
+    }
+    socket.onmessage = (event) => {
+      if (asrSocket !== socket || asrStartVersion !== startVersion) return
+      let message: AsrServerMessage
+      try {
+        message = JSON.parse(String(event.data)) as AsrServerMessage
+      } catch {
+        asrStatus.value = 'error'
+        asrError.value = '实时听写消息解析失败'
+        showToast(asrError.value)
+        if (!isSettled) failStartup(asrError.value)
+        return
+      }
+
+      handleAsrServerMessage(message)
+      if (message.type === 'READY' && !isSettled) {
+        if (asrStatus.value === 'stopping' || asrStatus.value === 'closed') {
+          failStartup('实时听写已停止')
+          return
+        }
+        settleReady()
+      }
+      if ((message.type === 'AUTH_FAILED' || message.type === 'ERROR') && !isSettled) {
+        failStartup(message.message || '实时听写异常，请重新开始')
+      }
+    }
+    socket.onerror = () => {
+      if (asrSocket !== socket || asrStartVersion !== startVersion) return
+      asrStatus.value = 'error'
+      asrError.value = '实时听写连接失败，请确认后端服务已启动'
+      if (!isSettled) failStartup(asrError.value)
+    }
+    socket.onclose = () => {
+      if (asrSocket !== socket || asrStartVersion !== startVersion) return
+      asrSocket = null
+      if (isListening.value) stopAsrStream(false)
+      if (asrStatus.value !== 'error') asrStatus.value = 'closed'
+      if (!isSettled) failStartup('实时听写连接已关闭，请重新开始')
+    }
+  })
+}
+
+async function toggleListening() {
+  if (isListening.value || isSpeechStarting.value) {
+    stopAsrStream(true)
+    return
+  }
+  if (sessionState.value === 'ended') return
+  const token = getAuthToken()
+  if (!token) {
+    showToast('登录态已失效，请重新登录后再开始识别')
+    return
+  }
+
+  isSpeechStarting.value = true
+  try {
+    clearSpeechPendingPreview()
+    await startAsrSocket(token)
+    const monitorReady = await startMicMonitor()
+    if (!monitorReady) throw new Error('麦克风检测未启动，请检查浏览器权限和系统输入设备')
+    isListening.value = true
+    showToast(interviewMode.value === 'mobile' ? '正在流式识别手机外放声音' : '正在流式识别麦克风声音')
+  } catch (error) {
+    stopAsrStream(false)
+    asrStatus.value = 'error'
+    asrError.value = error instanceof Error ? error.message : '实时听写启动失败'
+    showToast(asrError.value)
+  } finally {
+    isSpeechStarting.value = false
+  }
+}
+
+function stopAsrStream(sendStop: boolean) {
+  asrStartVersion += 1
+  window.clearTimeout(asrStopTimer)
+  asrStopTimer = 0
+
+  if (sendStop) {
+    const socket = asrSocket
+    if (!sendAsrCommand({ command: 'STOP', requestId: interviewSessionId.value }, socket)) {
+      closeAsrSocket(socket)
+    }
+    if (asrStatus.value !== 'error') asrStatus.value = 'stopping'
+    asrStopTimer = window.setTimeout(() => {
+      closeAsrSocket(socket)
+      if (asrStatus.value === 'stopping') asrStatus.value = 'closed'
+      asrStopTimer = 0
+    }, asrStopGraceMs)
+  }
+  clearSpeechPendingPreview()
+  stopMicMonitor()
+  isListening.value = false
+  if (!sendStop) {
+    closeAsrSocket()
+    if (asrStatus.value !== 'error') asrStatus.value = 'idle'
+  }
+}
+
+function selectLine(line: InterviewLine) {
+  selectedLineId.value = line.id
+}
+
+async function copyLine(line: InterviewLine) {
+  try {
+    await navigator.clipboard.writeText(line.text)
+    showToast('已复制这句话')
+  } catch {
+    showToast('复制失败，请手动选择文本')
+  }
+}
+
+function syncInterviewTextFromLines(showNoQuestionToast = false) {
+  chatLog.value = rawInterviewText.value
+  if (rawInterviewText.value.trim()) {
+    recognizeQuestions(rawInterviewText.value, showNoQuestionToast)
+  } else {
+    questions.value = []
+    selectedQuestionId.value = null
+  }
+}
+
+function startEditLine(line: InterviewLine) {
+  editingLineId.value = line.id
+  editingLineText.value = line.text
+}
+
+function cancelEditLine() {
+  editingLineId.value = null
+  editingLineText.value = ''
+}
+
+function saveEditedLine(line: InterviewLine) {
+  const nextText = normalizeLineText(editingLineText.value)
+  if (!nextText) {
+    showToast('修改内容不能为空')
+    return
+  }
+  line.text = nextText
+  selectedLineId.value = line.id
+  cancelEditLine()
+  syncInterviewTextFromLines(true)
+  showToast('已更新识别文字')
+}
+
+function commitManualDraft(showEmptyToast = true) {
   if (!chatDraft.value.trim()) {
-    showToast('请先粘贴或输入面试聊天内容')
-    return
+    if (showEmptyToast) showToast('请先输入或粘贴面试对话')
+    return false
   }
-  chatLog.value = `${chatLog.value}${chatLog.value ? '\n\n' : ''}${chatDraft.value.trim()}`
+  addInterviewText(chatDraft.value.trim(), 'manual')
   chatDraft.value = ''
-  recognizeQuestions(chatLog.value)
+  syncInterviewTextFromLines(true)
+  return true
 }
 
-function selectQuestion(question: Question) {
-  selectedQuestionId.value = question.id
-  answer.value = null
+function appendManualInterviewText() {
+  commitManualDraft(true)
 }
 
-function generateAnswer() {
+function pickQuestionForQuickAnswer(line?: InterviewLine) {
+  if (line) return line
+  if (selectedLine.value) return selectedLine.value
+  return [...interviewLines.value].reverse().find((item) => isQuestionLike(item.text)) ?? interviewLines.value.at(-1) ?? null
+}
+
+function buildFallbackAnswer(question: string, source: QuickAnswerSource): AnswerPage {
+  const basisParts = []
+  if (questionBank.value) basisParts.push('题库')
+  if (resume.value) basisParts.push('简历')
+  const basis = basisParts.length ? `优先参考：${basisParts.join(' + ')}` : '资料不足：以下主要基于通用面试方法生成'
+
+  return {
+    id: Date.now(),
+    question,
+    basis,
+    source,
+    createdAt: formatTime(),
+    answerPoints: [
+      '先用一句话给出结论，避免铺垫过长。',
+      questionBank.value ? '贴近题库中的标准结构回答，覆盖背景、方案、结果。' : '用 STAR 结构组织背景、任务、行动和结果。',
+      resume.value ? '主动关联简历中的项目职责，突出个人贡献和可量化结果。' : '补充一个可量化示例，让回答更可信。',
+      '最后回到岗位价值，说明这段经验如何迁移到目标岗位。',
+    ],
+    followUpTips: ['准备一个可量化结果', '说明你个人负责的部分', '补充失败预案或复盘经验'],
+    generatedAnswer: `这个问题我会从背景、方案和结果三个层次回答。以我最近负责的项目为例，核心挑战是流量波峰明显，直接同步处理会影响主链路稳定性。我的做法是先拆分关键链路，再通过队列削峰和异步消费降低峰值压力，同时配合监控告警观察积压、耗时和失败率。最终系统在高峰期保持了更稳定的响应，我也沉淀了容量评估和应急处理经验。`,
+  }
+}
+
+function normalizeAnswerPage(data: unknown, question: string, source: QuickAnswerSource): AnswerPage {
+  const payload = data && typeof data === 'object' && 'data' in data && (data as ApiPayload).data
+    ? (data as ApiPayload).data
+    : data
+  const answerData = (payload && typeof payload === 'object' ? payload : {}) as InterviewAnswerResponse
+  const fallback = buildFallbackAnswer(question, source)
+
+  return {
+    id: Date.now(),
+    question: answerData.detectedQuestion || question,
+    basis: answerData.basis || fallback.basis,
+    answerPoints: Array.isArray(answerData.answerPoints) && answerData.answerPoints.length ? answerData.answerPoints : fallback.answerPoints,
+    followUpTips: Array.isArray(answerData.followUpTips) ? answerData.followUpTips : fallback.followUpTips,
+    generatedAnswer: answerData.generatedAnswer || answerData.answer || fallback.generatedAnswer,
+    createdAt: formatTime(),
+    source,
+  }
+}
+
+function pushAnswerPage(page: AnswerPage) {
+  answerPages.value.push(page)
+  activeAnswerIndex.value = answerPages.value.length - 1
+}
+
+async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
   if (!isRunning.value) {
     showToast(sessionState.value === 'ended' ? '面试已结束，不能继续生成回答' : '请先创建我的面试')
     return
   }
-  if (!currentQuestion.value) {
+  if (!line) {
+    commitManualDraft(false)
+  }
+  const target = pickQuestionForQuickAnswer(line)
+  if (!target) {
     showToast('当前没有可回答的问题')
     return
   }
 
+  selectedLineId.value = target.id
   isGenerating.value = true
   shortcutPulse.value = true
   window.setTimeout(() => {
     shortcutPulse.value = false
   }, 260)
 
-  window.setTimeout(() => {
-    const basisParts = []
-    if (questionBank.value) basisParts.push('题库')
-    if (resume.value) basisParts.push('简历')
-    const basis = basisParts.length ? `优先参考：${basisParts.join(' + ')}` : '资料不足：以下主要基于通用面试方法生成'
+  const requestBody: InterviewAnswerRequest = {
+    sessionId: interviewSessionId.value,
+    question: target.text,
+    rawChatText: rawInterviewText.value,
+    source,
+    mode: interviewMode.value,
+    audioMode: 'microphone',
+    resumeFileName: resume.value?.name,
+    questionBankFileName: questionBank.value?.name,
+  }
 
-    answer.value = {
-      question: currentQuestion.value!.text,
-      basis,
-      bullets: [
-        '先用一句话给出结论，避免铺垫过长。',
-        questionBank.value ? '贴近题库中的标准结构回答，覆盖背景、方案、结果。' : '用 STAR 结构组织背景、任务、行动和结果。',
-        resume.value ? '主动关联简历中的项目职责，突出个人贡献和可量化结果。' : '补充一个可量化示例，让回答更可信。',
-        '最后回到岗位价值，说明这段经验如何迁移到目标岗位。',
-      ],
-      script: `这个问题我会从背景、方案和结果三个层次回答。以我最近负责的项目为例，核心挑战是流量波峰明显，直接同步处理会影响主链路稳定性。我的做法是先拆分关键链路，再通过队列削峰和异步消费降低峰值压力，同时配合监控告警观察积压、耗时和失败率。最终系统在高峰期保持了更稳定的响应，我也沉淀了容量评估和应急处理经验。`,
-    }
-    isGenerating.value = false
+  try {
+    const data = await requestJson<unknown>(interviewEndpoints.answer(interviewSessionId.value), requestBody as unknown as Record<string, unknown>)
+    pushAnswerPage(normalizeAnswerPage(data, target.text, source))
     showToast('回答建议已生成')
-  }, 900)
+  } catch {
+    window.setTimeout(() => {
+      pushAnswerPage(buildFallbackAnswer(target.text, source))
+      showToast('后端未连接，已使用演示回答')
+    }, 500)
+  } finally {
+    window.setTimeout(() => {
+      isGenerating.value = false
+    }, 520)
+  }
+}
+
+function goAnswerPage(direction: -1 | 1) {
+  const nextIndex = activeAnswerIndex.value + direction
+  if (nextIndex < 0 || nextIndex >= answerPages.value.length) return
+  activeAnswerIndex.value = nextIndex
+}
+
+async function copyCurrentAnswer() {
+  if (!currentAnswerPage.value) return
+  try {
+    await navigator.clipboard.writeText(currentAnswerPage.value.generatedAnswer)
+    showToast('已复制当前回答')
+  } catch {
+    showToast('复制失败，请手动选择文本')
+  }
 }
 
 function endSession() {
   if (sessionState.value !== 'running') return
   sessionState.value = 'ended'
-  activeTab.value = 'session'
+  if (isListening.value) stopAsrStream(true)
+  clearSpeechPendingPreview()
+  stopMicMonitor()
+  activeTab.value = 'interview'
   showToast('当前面试已结束')
 }
 
@@ -434,23 +1160,49 @@ function resetDemo() {
   chatDraft.value = '面试官：请介绍一下你最近做过的高并发项目？\n面试官：为什么你们当时选择消息队列削峰？'
   questions.value = []
   selectedQuestionId.value = null
-  answer.value = null
+  interviewLines.value = []
+  selectedLineId.value = null
+  editingLineId.value = null
+  editingLineText.value = ''
+  answerPages.value = []
+  activeAnswerIndex.value = -1
+  showInterviewSetup.value = false
+  hasSeenInterviewSetup.value = false
+  clearSpeechPendingPreview()
+  stopAsrStream(false)
+  asrStatus.value = 'idle'
+  asrError.value = ''
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.ctrlKey && event.key === 'Enter') {
+  if (event.ctrlKey && event.key === 'Enter' && !isMobileViewport.value && isInterviewPage.value) {
     event.preventDefault()
-    generateAnswer()
+    void quickAnswer('shortcut')
   }
 }
 
+function handleResize() {
+  viewportWidth.value = window.innerWidth
+  if (!showInterviewSetup.value) return
+  interviewMode.value = isMobileViewport.value ? 'mobile' : 'desktop'
+}
+
+watch([interviewLines, speechInterimText, isInterviewPage], () => {
+  if (!isInterviewPage.value) return
+  void scrollTranscriptToLatest()
+}, { deep: true, flush: 'post' })
+
 onMounted(() => {
   restoreLogin()
+  viewportWidth.value = window.innerWidth
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('resize', handleResize)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('resize', handleResize)
   window.clearInterval(codeTimer)
+  stopAsrStream(false)
 })
 </script>
 
@@ -508,8 +1260,8 @@ onUnmounted(() => {
       </form>
     </section>
 
-    <section v-else class="workspace">
-      <header class="topbar">
+    <section v-else class="workspace" :class="{ 'interview-workspace': isInterviewPage }">
+      <header v-if="!isInterviewPage" class="topbar">
         <button class="menu-button" type="button" :aria-expanded="isSidebarOpen" aria-controls="workspace-sidebar" @click="toggleSidebar">
           菜单
         </button>
@@ -517,9 +1269,9 @@ onUnmounted(() => {
           <span class="logo-mark">秒上岸</span>
         </div>
         <div class="top-nav">
-          <button class="nav-link active" type="button">AI面试助手</button>
-          <button class="nav-link" type="button">我的资料</button>
-          <button class="nav-link" type="button">我的面试</button>
+          <button class="nav-link" :class="{ active: activeTab !== 'interview' }" type="button" @click="openTab('resume')">AI面试助手</button>
+          <button class="nav-link" type="button" @click="openTab('knowledge')">我的资料</button>
+          <button class="nav-link" :class="{ active: activeTab === 'interview' }" type="button" @click="enterInterviewPage">我的面试</button>
         </div>
         <div class="user-chip">
           <span>{{ userEmail }}</span>
@@ -528,8 +1280,8 @@ onUnmounted(() => {
       </header>
 
       <div class="app-frame">
-        <button v-if="isSidebarOpen" class="sidebar-scrim" type="button" aria-label="关闭菜单" @click="isSidebarOpen = false"></button>
-        <aside id="workspace-sidebar" class="app-sidebar" :class="{ open: isSidebarOpen }">
+        <button v-if="isSidebarOpen && !isInterviewPage" class="sidebar-scrim" type="button" aria-label="关闭菜单" @click="isSidebarOpen = false"></button>
+        <aside v-if="!isInterviewPage" id="workspace-sidebar" class="app-sidebar" :class="{ open: isSidebarOpen }">
           <div class="sidebar-mobile-head">
             <strong>功能菜单</strong>
             <button type="button" aria-label="关闭菜单" @click="isSidebarOpen = false">×</button>
@@ -537,7 +1289,7 @@ onUnmounted(() => {
           <div class="sidebar-group">
             <button class="sidebar-item" :class="{ active: activeTab === 'resume' }" @click="openTab('resume')">我的简历</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'knowledge' }" @click="openTab('knowledge')">题库资料</button>
-            <button class="sidebar-item" :class="{ active: activeTab === 'session' }" @click="openTab('session')">我的面试</button>
+            <button class="sidebar-item" :class="{ active: activeTab === 'interview' }" @click="enterInterviewPage">我的面试</button>
           </div>
           <div class="progress-card">
             <strong>准备进度</strong>
@@ -548,7 +1300,7 @@ onUnmounted(() => {
           </div>
         </aside>
 
-        <section v-if="!isSessionLive" class="main-stage">
+        <section v-if="!isInterviewPage" class="main-stage">
           <div class="stage-hero">
             <div>
               <span class="eyebrow">秒上岸工作台</span>
@@ -617,84 +1369,179 @@ onUnmounted(() => {
           </section>
         </section>
 
-        <section v-else class="session-main">
-          <div class="session-toolbar">
-            <div>
-              <span class="eyebrow">秒上岸工作台</span>
-              <strong>我的面试</strong>
+        <section v-else class="interview-room">
+          <header class="interview-topbar">
+            <button class="room-back" type="button" aria-label="返回工作台" @click="openTab('resume')">‹</button>
+            <div class="room-title">
+              <strong>{{ sessionForm.title || '我的面试' }}</strong>
+              <span>{{ interviewAudioStatus }}</span>
             </div>
-            <span class="status-pill running">进行中</span>
+            <div class="room-actions">
+              <button class="ghost-button" type="button" @click="showInterviewSetup = true">设置</button>
+              <button class="primary-button listen-button" type="button" :disabled="sessionState === 'ended'" @click="toggleListening">
+                {{ isListening ? '暂停识别' : '开始识别' }}
+              </button>
+            </div>
+          </header>
+
+          <div class="interview-notice-grid">
+            <div class="ai-notice good">{{ interviewModeTip }}</div>
+            <div class="ai-notice warn">AI 生成回答，仅供参考，请仔细甄别</div>
           </div>
 
-          <div class="session-focus-grid">
-            <section class="focus-answer">
-              <div class="panel-title">
-                <h2>问题答案</h2>
-                <span>{{ currentQuestion ? '已锁定当前问题' : '等待识别问题' }}</span>
+          <div class="interview-grid">
+            <section ref="transcriptPanelRef" class="transcript-panel">
+              <div v-if="micMonitorVisible" :class="['mic-monitor', `tone-${micStatusTone}`]">
+                <div class="mic-monitor-head">
+                  <strong>实时听写</strong>
+                  <span>{{ asrStatus === 'live' ? '已连接' : micLevel + '%' }}</span>
+                </div>
+                <div class="mic-meter" aria-hidden="true">
+                  <span :style="{ width: micLevelWidth }"></span>
+                </div>
+                <p>{{ micStatusText }}</p>
               </div>
 
-              <div v-if="isGenerating" class="loading-box">
-                <span class="spinner"></span>
-                正在结合资料生成回答...
+              <div v-if="interviewLines.length === 0 && !speechInterimText" class="transcript-empty">
+                <strong>暂无面试问题</strong>
+                <p>点击开始识别，或在底部手动输入面试官问题。</p>
               </div>
 
-              <div v-else-if="answer" class="answer-card answer-card-hero">
-                <small>{{ answer.basis }}</small>
-                <h3>{{ answer.question }}</h3>
-                <ul>
-                  <li v-for="bullet in answer.bullets" :key="bullet">{{ bullet }}</li>
-                </ul>
-                <div class="script-box">{{ answer.script }}</div>
-              </div>
-
-              <div v-else class="empty-answer">
-                <strong>这里会显示问题答案</strong>
-                <p>当右侧识别到问题后，这一栏会变成最醒目的回答结果区。</p>
-              </div>
-            </section>
-
-            <section class="conversation-panel">
-              <div class="panel-title">
-                <h2>对话内容</h2>
-                <span>输入、追加、识别、快答</span>
-              </div>
-
-              <textarea
-                v-model="chatDraft"
-                :disabled="!isRunning"
-                placeholder="粘贴面试官聊天内容，系统会识别问号和常见提问句式。"
-              />
-
-              <div class="button-row">
-                <button class="primary-button" :disabled="!isRunning" @click="appendChat">识别问题</button>
-                <button :class="['shortcut-button', { pulse: shortcutPulse }]" :disabled="!isRunning" @click="generateAnswer">
-                  Ctrl + Enter 快答
-                </button>
-              </div>
-
-              <div class="chat-box">
-                <p v-if="!chatLog" class="empty-state">创建面试后，把面试聊天内容追加到这里。</p>
-                <p v-else>{{ chatLog }}</p>
-              </div>
-            </section>
-
-            <section class="question-panel">
-              <div class="panel-title">
-                <h2>问题列表</h2>
-                <span>{{ questions.length }} 个</span>
-              </div>
-              <div class="question-list">
-                <button
-                  v-for="question in questions"
-                  :key="question.id"
-                  :class="['question-chip', { active: question.id === currentQuestion?.id }]"
-                  @click="selectQuestion(question)"
+              <div v-else class="transcript-list">
+                <article
+                  v-for="line in interviewLines"
+                  :key="line.id"
+                  :class="['transcript-line', { active: line.id === selectedLineId, question: isQuestionLike(line.text) }]"
+                  @click="selectLine(line)"
                 >
-                  {{ question.text }}
-                </button>
-                <p v-if="questions.length === 0" class="empty-state">还没有识别到问题。</p>
+                  <div class="line-head">
+                    <span class="speaker-dot"></span>
+                    <strong>{{ line.source === 'speech' ? '语音识别' : '面试官' }}</strong>
+                    <small>{{ line.createdAt }}</small>
+                    <button type="button" @click.stop="copyLine(line)">复制</button>
+                    <button type="button" @click.stop="startEditLine(line)">修改</button>
+                    <button type="button" @click.stop="quickAnswer('sentence', line)">快答</button>
+                  </div>
+                  <div v-if="editingLineId === line.id" class="line-editor" @click.stop>
+                    <textarea v-model="editingLineText" rows="3" @keydown.enter.exact.prevent="saveEditedLine(line)" />
+                    <div class="line-editor-actions">
+                      <button type="button" @click="cancelEditLine">取消</button>
+                      <button type="button" @click="saveEditedLine(line)">保存</button>
+                    </div>
+                  </div>
+                  <p v-else>{{ line.text }}</p>
+                </article>
+
+                <article v-if="speechInterimText" class="transcript-line pending">
+                  <div class="line-head">
+                    <span class="speaker-dot"></span>
+                    <strong>{{ speechPendingLabel }}</strong>
+                  </div>
+                  <p>{{ speechInterimText }}</p>
+                </article>
               </div>
             </section>
+
+            <section class="answer-pages-panel">
+              <div class="answer-page-head">
+                <div>
+                  <small>回答页</small>
+                  <strong>{{ currentAnswerPage?.question || '助手已准备就绪' }}</strong>
+                </div>
+                <button class="ghost-button" type="button" :disabled="!currentAnswerPage" @click="copyCurrentAnswer">
+                  复制
+                </button>
+              </div>
+
+              <div v-if="isGenerating" class="answer-loading">
+                <span class="spinner"></span>
+                正在生成本页回答...
+              </div>
+
+              <div v-else-if="currentAnswerPage" class="answer-page">
+                <span class="answer-basis">{{ currentAnswerPage.basis }}</span>
+                <section>
+                  <h2>简要回答</h2>
+                  <p>{{ currentAnswerPage.generatedAnswer }}</p>
+                </section>
+                <section>
+                  <h2>回答要点</h2>
+                  <ul>
+                    <li v-for="point in currentAnswerPage.answerPoints" :key="point">{{ point }}</li>
+                  </ul>
+                </section>
+                <section>
+                  <h2>可能追问</h2>
+                  <ul>
+                    <li v-for="tip in currentAnswerPage.followUpTips" :key="tip">{{ tip }}</li>
+                  </ul>
+                </section>
+              </div>
+
+              <div v-else class="empty-answer room-empty-answer">
+                <strong>助手已准备就绪</strong>
+                <p>左侧识别到问题后，点击某句话的快答，或使用底部快答按钮生成第一页答案。</p>
+              </div>
+
+              <footer class="answer-pager">
+                <button type="button" :disabled="activeAnswerIndex <= 0" @click="goAnswerPage(-1)">‹</button>
+                <span>{{ answerPages.length ? `${activeAnswerIndex + 1} / ${answerPages.length}` : '0 / 0' }}</span>
+                <button type="button" :disabled="activeAnswerIndex >= answerPages.length - 1" @click="goAnswerPage(1)">›</button>
+              </footer>
+            </section>
+          </div>
+
+          <footer class="interview-bottom-bar">
+            <textarea
+              v-model="chatDraft"
+              :disabled="sessionState === 'ended'"
+              placeholder="如果突发情况或回答文字问题，可以在这里手动输入，回车发送"
+              @keydown.enter.exact.prevent="appendManualInterviewText"
+            />
+            <div class="bottom-actions">
+              <button class="ghost-button" type="button" disabled>截图答题</button>
+              <button class="primary-button mobile-listen-button" type="button" :disabled="sessionState === 'ended'" @click="toggleListening">
+                {{ isListening ? '暂停识别' : '开始识别' }}
+              </button>
+              <button :class="['shortcut-button', { pulse: shortcutPulse }]" type="button" :disabled="sessionState === 'ended'" @click="quickAnswer('button')">
+                {{ quickAnswerLabel }}
+              </button>
+            </div>
+          </footer>
+        </section>
+      </div>
+
+      <div v-if="showInterviewSetup" class="interview-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="interview-setup-title">
+        <section class="interview-modal">
+          <button class="modal-close" type="button" aria-label="关闭" @click="closeInterviewSetup">×</button>
+          <h2 id="interview-setup-title">选择面试方式</h2>
+          <p>浏览器模式会通过电脑麦克风识别外放声音；手机电话或会议面试时，请让手机扬声器朝向电脑麦克风。</p>
+
+          <div class="mode-cards">
+            <button :class="{ active: interviewMode === 'mobile' }" type="button" @click="interviewMode = 'mobile'">
+              <span class="mode-illustration">手机</span>
+              <strong>手机面试</strong>
+              <small>适合电话/手机会议外放</small>
+            </button>
+            <button :class="{ active: interviewMode === 'desktop' }" type="button" @click="interviewMode = 'desktop'">
+              <span class="mode-illustration">电脑</span>
+              <strong>电脑面试</strong>
+              <small>适合电脑端会议或现场声音</small>
+            </button>
+          </div>
+
+          <div class="browser-mode-card">
+            <strong>{{ interviewMode === 'mobile' ? '手机外放识别建议' : '浏览器模式' }}</strong>
+            <span>{{ interviewMode === 'mobile' ? '降低失真' : '更轻量，更快捷' }}</span>
+            <p v-if="interviewMode === 'mobile'">手机距离电脑麦克风约 20-40cm，音量保持 60%-80%，不要贴太近，关闭电脑扬声器或避免电脑播放声音干扰，并尽量选择安静环境。</p>
+            <p v-else>当前只申请麦克风音频，不直接采集系统音频或会议软件内部声音。</p>
+          </div>
+
+          <div class="modal-actions">
+            <button class="ghost-button" type="button" @click="closeInterviewSetup">稍后授权</button>
+            <button class="primary-button" type="button" :disabled="speechPermissionState === 'requesting'" @click="requestMicrophoneAndEnter">
+              {{ speechPermissionState === 'requesting' ? '请求授权中' : '下一步' }}
+            </button>
           </div>
         </section>
       </div>

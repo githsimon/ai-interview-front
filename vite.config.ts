@@ -9,6 +9,11 @@ export default defineConfig({
         target: 'http://localhost:9080',
         changeOrigin: true,
       },
+      '/ws': {
+        target: 'ws://localhost:9080',
+        ws: true,
+        changeOrigin: true,
+      },
     },
   },
 })
