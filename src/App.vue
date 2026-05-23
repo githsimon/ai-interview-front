@@ -93,6 +93,7 @@ const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
 const asrStopGraceMs = 3000
+const speechCommitPauseMs = 1200
 const authEndpoints = {
   login: '/api/auth/login',
   sendLoginCode: '/api/auth/email-code/send',
@@ -152,6 +153,7 @@ const isSpeechStarting = ref(false)
 const asrStatus = ref<AsrStatus>('idle')
 const asrError = ref('')
 const speechPendingLabel = ref('正在识别')
+const speechFinalBuffer = ref('')
 const viewportWidth = ref(1280)
 const toast = ref('')
 const shortcutPulse = ref(false)
@@ -174,6 +176,7 @@ let asrStartVersion = 0
 let asrConnectStartedAt = 0
 let asrSocket: WebSocket | null = null
 let lastAsrFinalCompact = ''
+let speechCommitTimer = 0
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
 const isRunning = computed(() => sessionState.value === 'running')
@@ -603,6 +606,37 @@ function isNoiseChunk(text: string) {
   return Boolean(compactText) && [...compactText].every((char) => speechNoiseWords.includes(char))
 }
 
+function clearSpeechCommitTimer() {
+  window.clearTimeout(speechCommitTimer)
+  speechCommitTimer = 0
+}
+
+function flushSpeechFinalBuffer() {
+  clearSpeechCommitTimer()
+  const bufferedText = cleanSpeechChunk(speechFinalBuffer.value)
+  speechFinalBuffer.value = ''
+  if (!bufferedText || isNoiseChunk(bufferedText)) {
+    speechInterimText.value = ''
+    speechPendingLabel.value = '正在识别'
+    return
+  }
+
+  speechInterimText.value = ''
+  speechPendingLabel.value = '正在识别'
+  addInterviewText(bufferedText, 'speech')
+  syncInterviewTextFromLines(false)
+  lastSpeechTextAt.value = Date.now()
+}
+
+function scheduleSpeechFinalFlush() {
+  clearSpeechCommitTimer()
+  if (!speechFinalBuffer.value) return
+  speechPendingLabel.value = '等待停顿'
+  speechCommitTimer = window.setTimeout(() => {
+    flushSpeechFinalBuffer()
+  }, speechCommitPauseMs)
+}
+
 function addInterviewText(text: string, source: InterviewLine['source']) {
   const nextLines = text
     .split(/\n+/)
@@ -830,9 +864,12 @@ function closeAsrSocket(socket = asrSocket) {
 function applyAsrPartial(text: string) {
   const cleaned = cleanSpeechChunk(text)
   if (!cleaned) return
-  speechInterimText.value = cleaned
-  speechPendingLabel.value = '实时听写'
+  if (!speechFinalBuffer.value) {
+    speechInterimText.value = cleaned
+    speechPendingLabel.value = '实时听写'
+  }
   lastSpeechTextAt.value = Date.now()
+  scheduleSpeechFinalFlush()
 }
 
 function applyAsrFinal(text: string) {
@@ -841,17 +878,20 @@ function applyAsrFinal(text: string) {
   const delta = cleanSpeechChunk(getAsrFinalDelta(cleaned))
   lastAsrFinalCompact = compactSpeechChunk(cleaned)
   if (!delta || isNoiseChunk(delta)) {
-    speechInterimText.value = ''
     lastSpeechTextAt.value = Date.now()
+    scheduleSpeechFinalFlush()
     return
   }
-  speechInterimText.value = ''
-  addInterviewText(delta, 'speech')
-  syncInterviewTextFromLines(false)
+  speechFinalBuffer.value = speechFinalBuffer.value ? `${speechFinalBuffer.value}${delta}` : delta
+  speechInterimText.value = speechFinalBuffer.value
+  speechPendingLabel.value = '等待停顿'
   lastSpeechTextAt.value = Date.now()
+  scheduleSpeechFinalFlush()
 }
 
 function clearSpeechPendingPreview() {
+  clearSpeechCommitTimer()
+  speechFinalBuffer.value = ''
   speechInterimText.value = ''
   speechPendingLabel.value = '正在识别'
 }
@@ -1052,6 +1092,7 @@ async function toggleListening() {
 
 function stopAsrStream(sendStop: boolean) {
   asrStartVersion += 1
+  flushSpeechFinalBuffer()
   window.clearTimeout(asrStopTimer)
   asrStopTimer = 0
 
