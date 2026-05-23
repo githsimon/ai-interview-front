@@ -173,6 +173,7 @@ let asrStopTimer = 0
 let asrStartVersion = 0
 let asrConnectStartedAt = 0
 let asrSocket: WebSocket | null = null
+let lastAsrFinalCompact = ''
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
 const isRunning = computed(() => sessionState.value === 'running')
@@ -565,6 +566,38 @@ function compactSpeechChunk(text: string) {
   return cleanSpeechChunk(text).replace(/\s+/g, '').replace(/[。！？!?；;，,、]+$/g, '')
 }
 
+function getAsrFinalDelta(text: string) {
+  const compactText = compactSpeechChunk(text)
+  if (!compactText) return ''
+  if (compactText === lastAsrFinalCompact) return ''
+
+  const duplicateLine = [...interviewLines.value]
+    .reverse()
+    .find((line) => line.source === 'speech' && compactSpeechChunk(line.text) === compactText)
+  if (duplicateLine) {
+    lastAsrFinalCompact = compactText
+    return ''
+  }
+
+  if (lastAsrFinalCompact && compactText.startsWith(lastAsrFinalCompact)) {
+    return text.slice(findCompactPrefixEndIndex(text, lastAsrFinalCompact))
+  }
+
+  return text
+}
+
+function findCompactPrefixEndIndex(text: string, compactPrefix: string) {
+  let compactIndex = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (/\s/.test(char)) continue
+    if (char !== compactPrefix[compactIndex]) break
+    compactIndex += 1
+    if (compactIndex >= compactPrefix.length) return index + 1
+  }
+  return compactPrefix.length
+}
+
 function isNoiseChunk(text: string) {
   const compactText = compactSpeechChunk(text)
   return Boolean(compactText) && [...compactText].every((char) => speechNoiseWords.includes(char))
@@ -805,8 +838,15 @@ function applyAsrPartial(text: string) {
 function applyAsrFinal(text: string) {
   const cleaned = cleanSpeechChunk(text)
   if (!cleaned || isNoiseChunk(cleaned)) return
+  const delta = cleanSpeechChunk(getAsrFinalDelta(cleaned))
+  lastAsrFinalCompact = compactSpeechChunk(cleaned)
+  if (!delta || isNoiseChunk(delta)) {
+    speechInterimText.value = ''
+    lastSpeechTextAt.value = Date.now()
+    return
+  }
   speechInterimText.value = ''
-  addInterviewText(cleaned, 'speech')
+  addInterviewText(delta, 'speech')
   syncInterviewTextFromLines(false)
   lastSpeechTextAt.value = Date.now()
 }
@@ -994,6 +1034,7 @@ async function toggleListening() {
   isSpeechStarting.value = true
   try {
     clearSpeechPendingPreview()
+    lastAsrFinalCompact = ''
     await startAsrSocket(token)
     const monitorReady = await startMicMonitor()
     if (!monitorReady) throw new Error('麦克风检测未启动，请检查浏览器权限和系统输入设备')
@@ -1233,6 +1274,7 @@ function resetDemo() {
   questions.value = []
   selectedQuestionId.value = null
   interviewLines.value = []
+  lastAsrFinalCompact = ''
   selectedLineId.value = null
   editingLineId.value = null
   editingLineText.value = ''
