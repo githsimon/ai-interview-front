@@ -171,6 +171,7 @@ let audioLevelFrame = 0
 let micStatusTimer = 0
 let asrStopTimer = 0
 let asrStartVersion = 0
+let asrConnectStartedAt = 0
 let asrSocket: WebSocket | null = null
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
@@ -675,9 +676,50 @@ function getAsrSocketUrl() {
   return `${wsProtocol}//${host}${asrEndpoint}`
 }
 
+function getSocketReadyState(socket = asrSocket) {
+  if (!socket) return 'none'
+  switch (socket.readyState) {
+    case WebSocket.CONNECTING:
+      return 'CONNECTING'
+    case WebSocket.OPEN:
+      return 'OPEN'
+    case WebSocket.CLOSING:
+      return 'CLOSING'
+    case WebSocket.CLOSED:
+      return 'CLOSED'
+    default:
+      return String(socket.readyState)
+  }
+}
+
+function logAsrEvent(
+  stage: string,
+  detail: Record<string, unknown> = {},
+  level: 'info' | 'warn' | 'error' = 'info',
+  socket = asrSocket,
+) {
+  const elapsedMs = asrConnectStartedAt ? Date.now() - asrConnectStartedAt : 0
+  console[level]('[ASR]', {
+    stage,
+    elapsedMs,
+    status: asrStatus.value,
+    socketState: getSocketReadyState(socket),
+    requestId: interviewSessionId.value,
+    ...detail,
+  })
+}
+
 function sendAsrCommand(message: AsrClientMessage, socket = asrSocket) {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    logAsrEvent('command_skipped_socket_not_open', { command: message.command }, 'warn', socket)
+    return false
+  }
   socket.send(JSON.stringify(message))
+  logAsrEvent('command_sent', {
+    command: message.command,
+    tokenPresent: Boolean(message.token),
+    tokenLength: message.token?.length ?? 0,
+  }, 'info', socket)
   return true
 }
 
@@ -705,11 +747,19 @@ function downsampleBuffer(input: Float32Array, inputSampleRate: number) {
   return output
 }
 
-function handleAsrServerMessage(message: AsrServerMessage) {
+function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
   switch (message.type) {
     case 'AUTH_OK':
       asrStatus.value = 'ready'
-      sendAsrCommand({ command: 'START', requestId: interviewSessionId.value })
+      if (!sendAsrCommand({ command: 'START', requestId: interviewSessionId.value }, socket)) {
+        asrStatus.value = 'error'
+        asrError.value = '实时听写启动命令发送失败，请重新开始'
+        logAsrEvent('start_command_failed', { message: asrError.value }, 'error', socket)
+        showToast(asrError.value)
+      } else {
+        asrStatus.value = 'live'
+        logAsrEvent('start_command_accepted', { readySource: 'AUTH_OK' }, 'info', socket)
+      }
       return
     case 'READY':
       asrStatus.value = 'live'
@@ -844,21 +894,26 @@ async function startAsrSocket(token: string) {
   closeAsrSocket()
   window.clearTimeout(asrStopTimer)
   asrStopTimer = 0
+  asrConnectStartedAt = Date.now()
   asrStatus.value = 'connecting'
   asrError.value = ''
 
   await new Promise<void>((resolve, reject) => {
     let isSettled = false
-    const socket = new WebSocket(getAsrSocketUrl())
+    const url = getAsrSocketUrl()
+    logAsrEvent('connect_start', { url, startVersion, tokenPresent: Boolean(token), tokenLength: token.length })
+    const socket = new WebSocket(url)
     asrSocket = socket
 
     const settleReady = () => {
       isSettled = true
+      logAsrEvent('startup_ready', { startVersion }, 'info', socket)
       resolve()
     }
 
     const failStartup = (message: string) => {
       isSettled = true
+      logAsrEvent('startup_failed', { message, startVersion }, 'error', socket)
       closeAsrSocket(socket)
       reject(new Error(message))
     }
@@ -866,6 +921,7 @@ async function startAsrSocket(token: string) {
     socket.onopen = () => {
       if (asrSocket !== socket || asrStartVersion !== startVersion) return
       asrStatus.value = 'authenticating'
+      logAsrEvent('socket_open', { startVersion }, 'info', socket)
       sendAsrCommand({ command: 'AUTH', token, requestId: interviewSessionId.value }, socket)
     }
     socket.onmessage = (event) => {
@@ -876,17 +932,20 @@ async function startAsrSocket(token: string) {
       } catch {
         asrStatus.value = 'error'
         asrError.value = '实时听写消息解析失败'
+        logAsrEvent('server_message_parse_failed', { raw: String(event.data).slice(0, 300) }, 'error', socket)
         showToast(asrError.value)
         if (!isSettled) failStartup(asrError.value)
         return
       }
 
-      handleAsrServerMessage(message)
-      if (message.type === 'READY' && !isSettled) {
-        if (asrStatus.value === 'stopping' || asrStatus.value === 'closed') {
-          failStartup('实时听写已停止')
-          return
-        }
+      logAsrEvent('server_message', {
+        type: message.type,
+        message: message.message,
+        hasText: Boolean(message.text),
+        finalResult: Boolean(message.finalResult),
+      }, message.type === 'ERROR' || message.type === 'AUTH_FAILED' ? 'error' : 'info', socket)
+      handleAsrServerMessage(message, socket)
+      if ((message.type === 'AUTH_OK' || message.type === 'READY') && asrStatus.value === 'live' && !isSettled) {
         settleReady()
       }
       if ((message.type === 'AUTH_FAILED' || message.type === 'ERROR') && !isSettled) {
@@ -897,11 +956,18 @@ async function startAsrSocket(token: string) {
       if (asrSocket !== socket || asrStartVersion !== startVersion) return
       asrStatus.value = 'error'
       asrError.value = '实时听写连接失败，请确认后端服务已启动'
+      logAsrEvent('socket_error', { message: asrError.value, startVersion }, 'error', socket)
       if (!isSettled) failStartup(asrError.value)
     }
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (asrSocket !== socket || asrStartVersion !== startVersion) return
       asrSocket = null
+      logAsrEvent('socket_close', {
+        code: event.code,
+        reason: event.reason,
+        wasClean: event.wasClean,
+        startVersion,
+      }, asrStatus.value === 'error' ? 'error' : 'warn', socket)
       if (isListening.value) stopAsrStream(false)
       if (asrStatus.value !== 'error') asrStatus.value = 'closed'
       if (!isSettled) failStartup('实时听写连接已关闭，请重新开始')
@@ -910,7 +976,11 @@ async function startAsrSocket(token: string) {
 }
 
 async function toggleListening() {
-  if (isListening.value || isSpeechStarting.value) {
+  if (isSpeechStarting.value) {
+    logAsrEvent('toggle_ignored_starting', {}, 'warn')
+    return
+  }
+  if (isListening.value) {
     stopAsrStream(true)
     return
   }
@@ -944,7 +1014,9 @@ function stopAsrStream(sendStop: boolean) {
   window.clearTimeout(asrStopTimer)
   asrStopTimer = 0
 
-  if (sendStop) {
+  const canSendStop = asrStatus.value === 'ready' || asrStatus.value === 'live'
+  logAsrEvent('stop_requested', { sendStop, canSendStop, nextStartVersion: asrStartVersion })
+  if (sendStop && canSendStop) {
     const socket = asrSocket
     if (!sendAsrCommand({ command: 'STOP', requestId: interviewSessionId.value }, socket)) {
       closeAsrSocket(socket)
@@ -959,7 +1031,7 @@ function stopAsrStream(sendStop: boolean) {
   clearSpeechPendingPreview()
   stopMicMonitor()
   isListening.value = false
-  if (!sendStop) {
+  if (!sendStop || !canSendStop) {
     closeAsrSocket()
     if (asrStatus.value !== 'error') asrStatus.value = 'idle'
   }
@@ -1378,8 +1450,8 @@ onUnmounted(() => {
             </div>
             <div class="room-actions">
               <button class="ghost-button" type="button" @click="showInterviewSetup = true">设置</button>
-              <button class="primary-button listen-button" type="button" :disabled="sessionState === 'ended'" @click="toggleListening">
-                {{ isListening ? '暂停识别' : '开始识别' }}
+              <button class="primary-button listen-button" type="button" :disabled="sessionState === 'ended' || isSpeechStarting" @click="toggleListening">
+                {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
               </button>
             </div>
           </header>
@@ -1500,8 +1572,8 @@ onUnmounted(() => {
             />
             <div class="bottom-actions">
               <button class="ghost-button" type="button" disabled>截图答题</button>
-              <button class="primary-button mobile-listen-button" type="button" :disabled="sessionState === 'ended'" @click="toggleListening">
-                {{ isListening ? '暂停识别' : '开始识别' }}
+              <button class="primary-button mobile-listen-button" type="button" :disabled="sessionState === 'ended' || isSpeechStarting" @click="toggleListening">
+                {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
               </button>
               <button :class="['shortcut-button', { pulse: shortcutPulse }]" type="button" :disabled="sessionState === 'ended'" @click="quickAnswer('button')">
                 {{ quickAnswerLabel }}
