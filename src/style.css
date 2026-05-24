@@ -573,6 +573,12 @@ textarea:focus {
   font-weight: 950;
 }
 
+.danger-ghost {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.34);
+  background: rgba(127, 29, 29, 0.22);
+}
+
 .listen-button {
   border-radius: 12px;
 }
@@ -1273,8 +1279,10 @@ textarea:focus {
 }
 
 .interview-session-card {
+  position: relative;
   display: grid;
-  gap: 14px;
+  align-content: start;
+  gap: 16px;
   min-width: 0;
   border: 1px solid #edf0f4;
   border-radius: 8px;
@@ -1282,6 +1290,10 @@ textarea:focus {
   background: #ffffff;
   box-shadow: 0 12px 30px rgba(31, 41, 55, 0.06);
   transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.interview-session-card.deleting {
+  opacity: 0.68;
 }
 
 .interview-session-card:hover,
@@ -1292,23 +1304,84 @@ textarea:focus {
   transform: translateY(-1px);
 }
 
-.session-card-top {
+.session-card-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
 }
 
-.session-card-top small {
-  color: #6b7280;
-  font-weight: 850;
-}
-
-.interview-session-card h2 {
+.session-card-heading h2 {
+  min-width: 0;
   margin: 0;
   color: #111827;
   font-size: 19px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.session-card-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.session-menu-trigger {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  color: #111827;
+  background: transparent;
+  font-size: 22px;
+  font-weight: 950;
+  letter-spacing: 0;
+  line-height: 1;
+}
+
+.session-menu-trigger:hover,
+.session-menu-trigger[aria-expanded="true"] {
+  background: #f1f5f9;
+}
+
+.session-menu-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 6;
+  width: 150px;
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.18);
+}
+
+.session-menu-popover button {
+  min-height: 38px;
+  border: 0;
+  border-radius: 6px;
+  padding: 0 12px;
+  color: #111827;
+  background: transparent;
+  text-align: left;
+  font-weight: 900;
+}
+
+.session-menu-popover button:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.session-menu-popover .danger-menu-item {
+  color: #dc2626;
+}
+
+.session-menu-popover .danger-menu-item:hover:not(:disabled) {
+  background: #fef2f2;
 }
 
 .interview-session-card dl {
@@ -1694,7 +1767,7 @@ textarea:focus {
 .shell[data-theme="gitee-night"] .hero-copy h1,
 .shell[data-theme="gitee-night"] .panel-title h2,
 .shell[data-theme="gitee-night"] .session-list-head strong,
-.shell[data-theme="gitee-night"] .interview-session-card h2,
+.shell[data-theme="gitee-night"] .session-card-heading h2,
 .shell[data-theme="gitee-night"] .setup-heading strong,
 .shell[data-theme="gitee-night"] .empty-card strong,
 .shell[data-theme="gitee-night"] .progress-card strong,
@@ -1799,6 +1872,37 @@ textarea:focus {
   background: transparent;
 }
 
+.shell[data-theme="gitee-night"] .session-menu-trigger {
+  color: var(--page-strong);
+}
+
+.shell[data-theme="gitee-night"] .session-menu-trigger:hover,
+.shell[data-theme="gitee-night"] .session-menu-trigger[aria-expanded="true"] {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.shell[data-theme="gitee-night"] .session-menu-popover {
+  border-color: var(--panel-border);
+  background: rgba(8, 12, 18, 0.96);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.34);
+}
+
+.shell[data-theme="gitee-night"] .session-menu-popover button {
+  color: var(--page-strong);
+}
+
+.shell[data-theme="gitee-night"] .session-menu-popover button:hover:not(:disabled) {
+  background: rgba(88, 183, 255, 0.12);
+}
+
+.shell[data-theme="gitee-night"] .session-menu-popover .danger-menu-item {
+  color: #f87171;
+}
+
+.shell[data-theme="gitee-night"] .session-menu-popover .danger-menu-item:hover:not(:disabled) {
+  background: rgba(127, 29, 29, 0.3);
+}
+
 .shell[data-theme="gitee-night"] .sidebar-item.active,
 .shell[data-theme="gitee-night"] .sidebar-item:hover,
 .shell[data-theme="gitee-night"] .secondary-button,
@@ -1809,7 +1913,6 @@ textarea:focus {
 }
 
 .shell[data-theme="gitee-night"] .session-list-head span,
-.shell[data-theme="gitee-night"] .session-card-top small,
 .shell[data-theme="gitee-night"] .interview-session-card dt {
   color: var(--page-muted);
 }

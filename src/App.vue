@@ -195,6 +195,7 @@ const interviewEndpoints = {
   list: '/api/interview-sessions',
   create: '/api/interview-sessions',
   detail: (sessionId: string | number) => `/api/interview-sessions/${encodeURIComponent(String(sessionId))}`,
+  delete: (sessionId: string | number) => `/api/interview-sessions/${encodeURIComponent(String(sessionId))}`,
   transcriptSegments: (sessionId: string | number, page: number, size: number) => (
     `/api/interview-sessions/${encodeURIComponent(String(sessionId))}/transcript-segments?page=${page}&size=${size}`
   ),
@@ -208,6 +209,18 @@ interface ApiPayload {
   error?: string
   success?: boolean
   data?: unknown
+}
+
+class ApiRequestError extends Error {
+  code: string
+  status: number
+
+  constructor(message: string, code = '', status = 0) {
+    super(message)
+    this.name = 'ApiRequestError'
+    this.code = code
+    this.status = status
+  }
 }
 
 const loginForm = reactive({
@@ -236,6 +249,8 @@ const interviewSessions = ref<InterviewSessionSummary[]>([])
 const activeInterviewSession = ref<InterviewSessionDetail | null>(null)
 const isSessionsLoading = ref(false)
 const sessionsError = ref('')
+const openSessionMenuId = ref<number | null>(null)
+const deletingSessionIds = ref<Set<number>>(new Set())
 const isInterviewDetailLoading = ref(false)
 const showCreateInterviewModal = ref(false)
 const isCreatingInterview = ref(false)
@@ -394,6 +409,12 @@ function getApiMessage(data: unknown) {
   return payload.message || payload.msg || payload.error || ''
 }
 
+function getApiCode(data: unknown) {
+  if (!data || typeof data !== 'object') return ''
+  const payload = data as ApiPayload
+  return payload.code === undefined || payload.code === null ? '' : String(payload.code)
+}
+
 function isBusinessError(data: unknown) {
   if (!data || typeof data !== 'object') return false
   const payload = data as ApiPayload
@@ -412,7 +433,7 @@ function getApiData<T>(data: unknown) {
 async function requestApi<T>(
   url: string,
   options: {
-    method?: 'GET' | 'POST'
+    method?: 'GET' | 'POST' | 'DELETE'
     body?: Record<string, unknown>
     auth?: boolean
   } = {},
@@ -421,7 +442,7 @@ async function requestApi<T>(
   if (options.body) headers['Content-Type'] = 'application/json'
   if (options.auth) {
     const token = getAuthToken()
-    if (!token) throw new Error('登录态已失效，请重新登录后再试')
+    if (!token) throw new ApiRequestError('登录态已失效，请重新登录后再试', 'UNAUTHORIZED', 401)
     headers.Authorization = `Bearer ${token}`
   }
 
@@ -440,11 +461,11 @@ async function requestApi<T>(
 
   if (!response.ok) {
     const message = getApiMessage(data)
-    throw new Error(message || '请求失败，请稍后再试')
+    throw new ApiRequestError(message || '请求失败，请稍后再试', getApiCode(data), response.status)
   }
 
   if (isBusinessError(data)) {
-    throw new Error(getApiMessage(data) || '请求失败，请稍后再试')
+    throw new ApiRequestError(getApiMessage(data) || '请求失败，请稍后再试', getApiCode(data), response.status)
   }
 
   return data as T
@@ -530,6 +551,12 @@ function logout() {
   } catch {
     // 忽略存储清理失败，当前会话状态已经退出。
   }
+}
+
+function handleUnauthorized() {
+  showToast('登录态已失效，请重新登录')
+  logout()
+  clearInterviewRoute()
 }
 
 async function login() {
@@ -648,29 +675,28 @@ function clearFile(kind: UploadKind) {
   if (kind === 'questionBank') questionBank.value = null
 }
 
+function isSessionDeleting(sessionId: number) {
+  return deletingSessionIds.value.has(sessionId)
+}
+
+function setSessionDeleting(sessionId: number, deleting: boolean) {
+  const nextIds = new Set(deletingSessionIds.value)
+  if (deleting) {
+    nextIds.add(sessionId)
+  } else {
+    nextIds.delete(sessionId)
+  }
+  deletingSessionIds.value = nextIds
+}
+
+function toggleSessionMenu(sessionId: number) {
+  openSessionMenuId.value = openSessionMenuId.value === sessionId ? null : sessionId
+}
+
 function getLanguageLabel(language?: string | null) {
   if (!language || language === 'zh-CN') return '中文'
   if (language === 'en-US') return '英文'
   return language
-}
-
-function getSessionStatusLabel(status?: InterviewSessionStatus | null) {
-  switch (status) {
-    case 'created':
-      return '待开始'
-    case 'in_progress':
-      return '进行中'
-    case 'completed':
-      return '已结束'
-    default:
-      return status || '待开始'
-  }
-}
-
-function getSessionStatusClass(status?: InterviewSessionStatus | null) {
-  if (status === 'in_progress') return 'running'
-  if (status === 'completed') return 'ended'
-  return 'draft'
 }
 
 function formatSessionDate(value?: string | null) {
@@ -765,6 +791,11 @@ function upsertSessionListItem(session: InterviewSessionSummary) {
   }
 }
 
+function removeSessionListItem(sessionId: number) {
+  interviewSessions.value = interviewSessions.value.filter((item) => item.id !== sessionId)
+  if (openSessionMenuId.value === sessionId) openSessionMenuId.value = null
+}
+
 function syncSessionFormFromDetail(session: InterviewSessionDetail | InterviewSessionSummary) {
   sessionForm.title = session.title
   sessionForm.role = session.jobTitle
@@ -837,6 +868,69 @@ async function createSession() {
     createInterviewError.value = error instanceof Error ? error.message : '创建面试失败，请稍后再试'
   } finally {
     isCreatingInterview.value = false
+  }
+}
+
+function getDeleteSessionErrorMessage(error: unknown) {
+  if (error instanceof ApiRequestError) {
+    if (error.code === 'UNAUTHORIZED' || error.status === 401) return 'UNAUTHORIZED'
+    if (error.code === 'BAD_REQUEST' && error.message === '面试不存在或无权访问') {
+      return '记录已不存在或无权限，列表已刷新'
+    }
+  }
+  return '删除失败，请稍后重试'
+}
+
+async function deleteInterviewSession(session: InterviewSessionSummary | InterviewSessionDetail) {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
+
+  const confirmed = window.confirm('删除后会同时删除该面试的转写记录，无法恢复。确定删除吗？')
+  if (!confirmed || isSessionDeleting(session.id)) return
+
+  openSessionMenuId.value = null
+  if (activeInterviewSession.value?.id === session.id || String(session.id) === interviewSessionId.value) {
+    stopAsrStream(true)
+  }
+
+  setSessionDeleting(session.id, true)
+  try {
+    await requestApi<unknown>(interviewEndpoints.delete(session.id), { method: 'DELETE', auth: true })
+    removeSessionListItem(session.id)
+    if (activeInterviewSession.value?.id === session.id || String(session.id) === interviewSessionId.value) {
+      resetInterviewWorkspace()
+      activeInterviewSession.value = null
+      interviewSessionId.value = ''
+      sessionState.value = 'draft'
+      activeTab.value = 'session'
+      clearInterviewRoute()
+    }
+    showToast('面试已删除')
+  } catch (error) {
+    const message = getDeleteSessionErrorMessage(error)
+    if (message === 'UNAUTHORIZED') {
+      handleUnauthorized()
+      return
+    }
+    if (message === '记录已不存在或无权限，列表已刷新') {
+      removeSessionListItem(session.id)
+      if (activeInterviewSession.value?.id === session.id || String(session.id) === interviewSessionId.value) {
+        resetInterviewWorkspace()
+        activeInterviewSession.value = null
+        interviewSessionId.value = ''
+        sessionState.value = 'draft'
+        activeTab.value = 'session'
+        clearInterviewRoute()
+      }
+      void loadInterviewSessions()
+      showToast(message)
+      return
+    }
+    showToast(message || '删除失败，请稍后重试')
+  } finally {
+    setSessionDeleting(session.id, false)
   }
 }
 
@@ -1056,6 +1150,7 @@ async function loadInterviewDetail(sessionId: string | number, options: { pushRo
 }
 
 function enterInterviewSession(session: InterviewSessionSummary) {
+  if (isSessionDeleting(session.id)) return
   void loadInterviewDetail(session.id, { pushRoute: true })
 }
 
@@ -2415,18 +2510,39 @@ onUnmounted(() => {
               <article
                 v-for="session in interviewSessions"
                 :key="session.id"
-                class="interview-session-card"
+                :class="['interview-session-card', { deleting: isSessionDeleting(session.id) }]"
                 tabindex="0"
+                :aria-busy="isSessionDeleting(session.id)"
                 @click="enterInterviewSession(session)"
                 @keydown.enter.prevent="enterInterviewSession(session)"
               >
-                <div class="session-card-top">
-                  <span :class="['status-pill', getSessionStatusClass(session.status)]">
-                    {{ getSessionStatusLabel(session.status) }}
-                  </span>
-                  <small>{{ formatSessionDate(session.createdAt) }}</small>
+                <div class="session-card-heading">
+                  <h2>{{ session.title }}</h2>
+                  <div class="session-card-menu" @click.stop @keydown.stop>
+                    <button
+                      class="session-menu-trigger"
+                      type="button"
+                      aria-label="面试操作"
+                      :aria-expanded="openSessionMenuId === session.id"
+                      @click="toggleSessionMenu(session.id)"
+                    >
+                      ...
+                    </button>
+                    <div v-if="openSessionMenuId === session.id" class="session-menu-popover">
+                      <button type="button" @click="enterInterviewSession(session)">
+                        查看面试
+                      </button>
+                      <button
+                        class="danger-menu-item"
+                        type="button"
+                        :disabled="isSessionDeleting(session.id)"
+                        @click="deleteInterviewSession(session)"
+                      >
+                        {{ isSessionDeleting(session.id) ? '删除中...' : '删除面试' }}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <h2>{{ session.title }}</h2>
                 <dl>
                   <div>
                     <dt>岗位</dt>
@@ -2441,9 +2557,6 @@ onUnmounted(() => {
                     <dd>{{ formatSessionDate(session.updatedAt) }}</dd>
                   </div>
                 </dl>
-                <button class="secondary-button" type="button" @click.stop="enterInterviewSession(session)">
-                  查看面试
-                </button>
               </article>
             </div>
           </section>
@@ -2461,6 +2574,14 @@ onUnmounted(() => {
                 刷新
               </button>
               <button class="ghost-button" type="button" @click="showInterviewSetup = true">设置</button>
+              <button
+                class="ghost-button danger-ghost"
+                type="button"
+                :disabled="!activeInterviewSession || isSessionDeleting(activeInterviewSession.id)"
+                @click="activeInterviewSession && deleteInterviewSession(activeInterviewSession)"
+              >
+                {{ activeInterviewSession && isSessionDeleting(activeInterviewSession.id) ? '删除中' : '删除' }}
+              </button>
               <button class="primary-button listen-button" type="button" :disabled="isSpeechStarting" @click="toggleListening">
                 {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
               </button>
