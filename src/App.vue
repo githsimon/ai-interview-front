@@ -38,6 +38,10 @@ interface InterviewLine {
   text: string
   source: 'manual' | 'speech'
   createdAt: string
+  speakerId?: string
+  speakerLabel?: string
+  asrSegments?: AsrSegment[]
+  hasPartial?: boolean
 }
 
 interface InterviewAnswerRequest {
@@ -76,6 +80,37 @@ interface AsrServerMessage {
   finalResult?: boolean
   requestId?: string
   message?: string
+  speakerId?: string | number
+  speakerLabel?: string
+  segmentId?: string | number
+  segments?: AsrSegmentPayload[]
+  startTimeMs?: number
+  endTimeMs?: number
+}
+
+interface SpeechSpeakerInfo {
+  speakerId: string
+  speakerLabel: string
+}
+
+interface AsrSegmentPayload {
+  segmentId?: string | number
+  text?: string
+  speakerId?: string | number | null
+  speakerLabel?: string
+  definite?: boolean
+  startTimeMs?: number | null
+  endTimeMs?: number | null
+}
+
+interface AsrSegment {
+  segmentId: string
+  text: string
+  speakerId: string
+  speakerLabel: string
+  definite: boolean
+  startTimeMs?: number | null
+  endTimeMs?: number | null
 }
 
 declare global {
@@ -157,6 +192,8 @@ const asrStatus = ref<AsrStatus>('idle')
 const asrError = ref('')
 const speechPendingLabel = ref('正在识别')
 const speechFinalBuffer = ref('')
+const speechFinalBufferSpeaker = ref<SpeechSpeakerInfo | null>(null)
+const speechPendingSpeaker = ref<SpeechSpeakerInfo | null>(null)
 const viewportWidth = ref(1280)
 const toast = ref('')
 const shortcutPulse = ref(false)
@@ -178,7 +215,7 @@ let asrIdleTimer = 0
 let asrStartVersion = 0
 let asrConnectStartedAt = 0
 let asrSocket: WebSocket | null = null
-let lastAsrFinalCompact = ''
+const lastAsrFinalCompactBySpeaker = new Map<string, string>()
 let speechCommitTimer = 0
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
@@ -186,7 +223,7 @@ const isRunning = computed(() => sessionState.value === 'running')
 const isInterviewPage = computed(() => activeTab.value === 'interview')
 const isMobileViewport = computed(() => viewportWidth.value <= 760)
 const selectedLine = computed(() => interviewLines.value.find((line) => line.id === selectedLineId.value) ?? null)
-const rawInterviewText = computed(() => interviewLines.value.map((line) => line.text).join('\n'))
+const rawInterviewText = computed(() => interviewLines.value.map((line) => `${getLineSpeakerLabel(line)}：${line.text}`).join('\n'))
 const currentAnswerPage = computed(() => {
   if (activeAnswerIndex.value < 0) return null
   return answerPages.value[activeAnswerIndex.value] ?? null
@@ -526,7 +563,36 @@ function formatTime(date = new Date()) {
 }
 
 function normalizeLineText(text: string) {
-  return text.replace(/^面试官[:：]\s*/, '').trim()
+  return text.replace(/^(面试官|候选人|说话人\s*\d+)[:：]\s*/, '').trim()
+}
+
+function normalizeSpeakerId(speakerId?: string | number | null) {
+  return speakerId !== undefined && speakerId !== null && String(speakerId).trim()
+    ? String(speakerId)
+    : 'unknown'
+}
+
+function getLineSpeakerId(line?: Partial<InterviewLine>) {
+  return line?.speakerId || 'unknown'
+}
+
+function getLineSpeakerLabel(line?: Partial<InterviewLine>) {
+  if (line?.speakerLabel) return line.speakerLabel
+  const speakerId = getLineSpeakerId(line)
+  return speakerId === 'unknown' ? '未知说话人' : `说话人 ${speakerId}`
+}
+
+function getSpeakerInfo(message?: AsrServerMessage | AsrSegmentPayload | Partial<InterviewLine> | null): SpeechSpeakerInfo {
+  const speakerId = normalizeSpeakerId(message?.speakerId)
+  return {
+    speakerId,
+    speakerLabel: message?.speakerLabel?.trim() || (speakerId === 'unknown' ? '未知说话人' : `说话人 ${speakerId}`),
+  }
+}
+
+function isSameSpeaker(left?: SpeechSpeakerInfo | null, right?: SpeechSpeakerInfo | null) {
+  if (!left || !right) return false
+  return left.speakerId === right.speakerId
 }
 
 function cleanSpeechChunk(text: string) {
@@ -619,12 +685,17 @@ function mergeSpeechTexts(previousText: string, nextText: string) {
   return ''
 }
 
-function upsertSpeechText(text: string) {
+function upsertSpeechText(text: string, speakerInfo: SpeechSpeakerInfo) {
   const normalizedText = normalizeSpeechDisplayText(text)
   if (!normalizedText) return
-  const lastSpeechLine = [...interviewLines.value].reverse().find((line) => line.source === 'speech')
+  const lastSpeechLine = interviewLines.value.at(-1)
+  const shouldMergeLastLine = lastSpeechLine?.source === 'speech' && isSameSpeaker(getSpeakerInfo(lastSpeechLine), speakerInfo)
+  if (!shouldMergeLastLine) {
+    addInterviewText(normalizedText, 'speech', speakerInfo)
+    return
+  }
   if (!lastSpeechLine) {
-    addInterviewText(normalizedText, 'speech')
+    addInterviewText(normalizedText, 'speech', speakerInfo)
     return
   }
 
@@ -634,28 +705,33 @@ function upsertSpeechText(text: string) {
     if (similarity >= 0.55) {
       lastSpeechLine.text = normalizeLineText(normalizedText)
       lastSpeechLine.createdAt = formatTime()
+      lastSpeechLine.speakerId = speakerInfo.speakerId
+      lastSpeechLine.speakerLabel = speakerInfo.speakerLabel
       selectedLineId.value = lastSpeechLine.id
       return
     }
-    addInterviewText(normalizedText, 'speech')
+    addInterviewText(normalizedText, 'speech', speakerInfo)
     return
   }
 
   lastSpeechLine.text = normalizeLineText(mergedText)
   lastSpeechLine.createdAt = formatTime()
+  lastSpeechLine.speakerId = speakerInfo.speakerId
+  lastSpeechLine.speakerLabel = speakerInfo.speakerLabel
   selectedLineId.value = lastSpeechLine.id
 }
 
-function getAsrFinalDelta(text: string) {
+function getAsrFinalDelta(text: string, speakerId: string) {
   const compactText = compactSpeechChunk(text)
   if (!compactText) return ''
+  const lastAsrFinalCompact = lastAsrFinalCompactBySpeaker.get(speakerId) ?? ''
   if (compactText === lastAsrFinalCompact) return ''
 
   const duplicateLine = [...interviewLines.value]
     .reverse()
-    .find((line) => line.source === 'speech' && compactSpeechChunk(line.text) === compactText)
+    .find((line) => line.source === 'speech' && getLineSpeakerId(line) === speakerId && compactSpeechChunk(line.text) === compactText)
   if (duplicateLine) {
-    lastAsrFinalCompact = compactText
+    lastAsrFinalCompactBySpeaker.set(speakerId, compactText)
     return ''
   }
 
@@ -683,6 +759,140 @@ function isNoiseChunk(text: string) {
   return Boolean(compactText) && [...compactText].every((char) => speechNoiseWords.includes(char))
 }
 
+function getLineStableStatus(line: InterviewLine) {
+  if (line.source !== 'speech') return '手动输入'
+  return line.hasPartial ? '实时修正中' : '稳定'
+}
+
+function isValidNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function normalizeAsrSegment(segment: AsrSegmentPayload, message: AsrServerMessage, index: number): AsrSegment | null {
+  const text = cleanSpeechChunk(segment.text ?? '')
+  if (!text || isNoiseChunk(text)) return null
+  const speakerInfo = getSpeakerInfo(segment)
+  const fallbackKey = compactSpeechChunk(text).slice(0, 24) || index
+  const segmentId = segment.segmentId !== undefined && segment.segmentId !== null
+    ? String(segment.segmentId)
+    : `${message.requestId || 'asr'}-${message.type || 'segment'}-${index}-${fallbackKey}`
+
+  return {
+    segmentId,
+    text,
+    speakerId: speakerInfo.speakerId,
+    speakerLabel: speakerInfo.speakerLabel,
+    definite: segment.definite ?? (message.type === 'FINAL' || Boolean(message.finalResult)),
+    startTimeMs: isValidNumber(segment.startTimeMs) ? segment.startTimeMs : null,
+    endTimeMs: isValidNumber(segment.endTimeMs) ? segment.endTimeMs : null,
+  }
+}
+
+function getAsrSegmentsFromMessage(message: AsrServerMessage) {
+  if (Array.isArray(message.segments) && message.segments.length) {
+    return message.segments
+      .map((segment, index) => normalizeAsrSegment(segment, message, index))
+      .filter((segment): segment is AsrSegment => Boolean(segment))
+  }
+
+  const text = message.text ?? ''
+  if (!text.trim()) return []
+  return [
+    normalizeAsrSegment({
+      segmentId: message.segmentId,
+      text,
+      speakerId: message.speakerId,
+      speakerLabel: message.speakerLabel,
+      definite: message.type === 'FINAL' || Boolean(message.finalResult),
+      startTimeMs: message.startTimeMs ?? null,
+      endTimeMs: message.endTimeMs ?? null,
+    }, message, 0),
+  ].filter((segment): segment is AsrSegment => Boolean(segment))
+}
+
+function getLineTextFromSegments(segments: AsrSegment[]) {
+  return normalizeLineText(segments.map((segment) => segment.text).join('')).trim()
+}
+
+function refreshAsrLine(line: InterviewLine) {
+  if (!line.asrSegments?.length) {
+    line.text = ''
+    line.hasPartial = false
+    return
+  }
+  line.text = getLineTextFromSegments(line.asrSegments)
+  line.hasPartial = line.asrSegments.some((segment) => !segment.definite)
+  line.createdAt = formatTime()
+}
+
+function removeEmptyAsrLines() {
+  interviewLines.value = interviewLines.value.filter((line) => line.source !== 'speech' || line.text || line.asrSegments?.length)
+}
+
+function findAsrSegmentLine(segmentId: string) {
+  for (const line of interviewLines.value) {
+    const segmentIndex = line.asrSegments?.findIndex((segment) => segment.segmentId === segmentId) ?? -1
+    if (segmentIndex >= 0) return { line, segmentIndex }
+  }
+  return null
+}
+
+function upsertAsrSegment(segment: AsrSegment) {
+  const existing = findAsrSegmentLine(segment.segmentId)
+  if (existing) {
+    const previousSegment = existing.line.asrSegments?.[existing.segmentIndex]
+    if (previousSegment && previousSegment.speakerId !== segment.speakerId) {
+      existing.line.asrSegments?.splice(existing.segmentIndex, 1)
+      refreshAsrLine(existing.line)
+      removeEmptyAsrLines()
+    } else if (existing.line.asrSegments) {
+      existing.line.asrSegments.splice(existing.segmentIndex, 1, segment)
+      existing.line.speakerId = segment.speakerId
+      existing.line.speakerLabel = segment.speakerLabel
+      refreshAsrLine(existing.line)
+      selectedLineId.value = existing.line.id
+      return
+    }
+  }
+
+  const lastLine = interviewLines.value.at(-1)
+  if (lastLine?.source === 'speech' && getLineSpeakerId(lastLine) === segment.speakerId) {
+    lastLine.asrSegments = [...(lastLine.asrSegments ?? []), segment]
+    lastLine.speakerId = segment.speakerId
+    lastLine.speakerLabel = segment.speakerLabel
+    refreshAsrLine(lastLine)
+    selectedLineId.value = lastLine.id
+    return
+  }
+
+  const nextLine: InterviewLine = {
+    id: Date.now() + interviewLines.value.length,
+    text: segment.text,
+    source: 'speech',
+    createdAt: formatTime(),
+    speakerId: segment.speakerId,
+    speakerLabel: segment.speakerLabel,
+    asrSegments: [segment],
+    hasPartial: !segment.definite,
+  }
+  interviewLines.value.push(nextLine)
+  selectedLineId.value = nextLine.id
+}
+
+function applyAsrSegments(segments: AsrSegment[]) {
+  if (!segments.length) return false
+  markAsrTextActivity()
+  segments.forEach(upsertAsrSegment)
+  speechInterimText.value = ''
+  speechFinalBuffer.value = ''
+  speechFinalBufferSpeaker.value = null
+  speechPendingSpeaker.value = null
+  speechPendingLabel.value = '正在识别'
+  syncInterviewTextFromLines(false)
+  lastSpeechTextAt.value = Date.now()
+  return true
+}
+
 function clearSpeechCommitTimer() {
   window.clearTimeout(speechCommitTimer)
   speechCommitTimer = 0
@@ -690,17 +900,21 @@ function clearSpeechCommitTimer() {
 
 function flushSpeechFinalBuffer() {
   clearSpeechCommitTimer()
-  const bufferedText = cleanSpeechChunk(speechFinalBuffer.value)
+  const bufferedText = cleanSpeechChunk(speechFinalBuffer.value || speechInterimText.value)
+  const bufferedSpeaker = speechFinalBufferSpeaker.value || speechPendingSpeaker.value
   speechFinalBuffer.value = ''
+  speechFinalBufferSpeaker.value = null
   if (!bufferedText || isNoiseChunk(bufferedText)) {
     speechInterimText.value = ''
     speechPendingLabel.value = '正在识别'
+    speechPendingSpeaker.value = null
     return
   }
 
   speechInterimText.value = ''
-  speechPendingLabel.value = '正在识别'
-  upsertSpeechText(bufferedText)
+  speechPendingLabel.value = bufferedSpeaker?.speakerLabel || '正在识别'
+  speechPendingSpeaker.value = null
+  if (bufferedSpeaker) upsertSpeechText(bufferedText, bufferedSpeaker)
   syncInterviewTextFromLines(false)
   lastSpeechTextAt.value = Date.now()
 }
@@ -708,13 +922,12 @@ function flushSpeechFinalBuffer() {
 function scheduleSpeechFinalFlush() {
   clearSpeechCommitTimer()
   if (!speechFinalBuffer.value) return
-  speechPendingLabel.value = '等待停顿'
   speechCommitTimer = window.setTimeout(() => {
     flushSpeechFinalBuffer()
   }, speechCommitPauseMs)
 }
 
-function addInterviewText(text: string, source: InterviewLine['source']) {
+function addInterviewText(text: string, source: InterviewLine['source'], speakerInfo?: SpeechSpeakerInfo) {
   const nextLines = text
     .split(/\n+/)
     .map((line) => line.trim())
@@ -726,6 +939,8 @@ function addInterviewText(text: string, source: InterviewLine['source']) {
       text: normalizeLineText(line),
       source,
       createdAt: formatTime(),
+      speakerId: speakerInfo?.speakerId,
+      speakerLabel: speakerInfo?.speakerLabel,
     })
   })
 
@@ -932,6 +1147,8 @@ function downsampleBuffer(input: Float32Array, inputSampleRate: number) {
 }
 
 function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
+  const speakerInfo = getSpeakerInfo(message)
+  const protocolSegments = Array.isArray(message.segments) ? getAsrSegmentsFromMessage(message) : []
   switch (message.type) {
     case 'AUTH_OK':
       asrStatus.value = 'ready'
@@ -949,10 +1166,18 @@ function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
       asrStatus.value = 'live'
       return
     case 'PARTIAL':
-      applyAsrPartial(message.text ?? '')
+      if (protocolSegments.length) {
+        applyAsrSegments(protocolSegments)
+        return
+      }
+      applyAsrPartial(message.text ?? '', speakerInfo)
       return
     case 'FINAL':
-      applyAsrFinal(message.text ?? '')
+      if (protocolSegments.length) {
+        applyAsrSegments(protocolSegments)
+        return
+      }
+      applyAsrFinal(message.text ?? '', speakerInfo)
       return
     case 'AUTH_FAILED':
     case 'ERROR':
@@ -978,32 +1203,39 @@ function closeAsrSocket(socket = asrSocket) {
   if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close()
 }
 
-function applyAsrPartial(text: string) {
+function applyAsrPartial(text: string, speakerInfo: SpeechSpeakerInfo) {
   const cleaned = cleanSpeechChunk(text)
   if (!cleaned) return
   markAsrTextActivity()
   if (!speechFinalBuffer.value) {
+    speechPendingSpeaker.value = speakerInfo
     speechInterimText.value = cleaned
-    speechPendingLabel.value = '实时听写'
+    speechPendingLabel.value = speakerInfo.speakerLabel || '实时听写'
   }
   lastSpeechTextAt.value = Date.now()
-  scheduleSpeechFinalFlush()
 }
 
-function applyAsrFinal(text: string) {
+function applyAsrFinal(text: string, speakerInfo: SpeechSpeakerInfo) {
   const cleaned = cleanSpeechChunk(text)
   if (!cleaned || isNoiseChunk(cleaned)) return
   markAsrTextActivity()
-  const delta = cleanSpeechChunk(getAsrFinalDelta(cleaned))
-  lastAsrFinalCompact = compactSpeechChunk(cleaned)
+  if (speechFinalBuffer.value && !isSameSpeaker(speechFinalBufferSpeaker.value, speakerInfo)) {
+    flushSpeechFinalBuffer()
+  }
+  const delta = cleanSpeechChunk(getAsrFinalDelta(cleaned, speakerInfo.speakerId))
+  lastAsrFinalCompactBySpeaker.set(speakerInfo.speakerId, compactSpeechChunk(cleaned))
   if (!delta || isNoiseChunk(delta)) {
     lastSpeechTextAt.value = Date.now()
     scheduleSpeechFinalFlush()
     return
   }
+  if (!speechFinalBuffer.value) {
+    speechFinalBufferSpeaker.value = speakerInfo
+    speechPendingSpeaker.value = speakerInfo
+  }
   speechFinalBuffer.value = speechFinalBuffer.value ? `${speechFinalBuffer.value}${delta}` : delta
   speechInterimText.value = speechFinalBuffer.value
-  speechPendingLabel.value = '等待停顿'
+  speechPendingLabel.value = speakerInfo.speakerLabel || '等待停顿'
   lastSpeechTextAt.value = Date.now()
   scheduleSpeechFinalFlush()
 }
@@ -1011,8 +1243,14 @@ function applyAsrFinal(text: string) {
 function clearSpeechPendingPreview() {
   clearSpeechCommitTimer()
   speechFinalBuffer.value = ''
+  speechFinalBufferSpeaker.value = null
   speechInterimText.value = ''
   speechPendingLabel.value = '正在识别'
+  speechPendingSpeaker.value = null
+}
+
+function resetAsrSegmentState() {
+  lastAsrFinalCompactBySpeaker.clear()
 }
 
 async function startMicMonitor() {
@@ -1133,6 +1371,7 @@ async function startAsrSocket(token: string) {
         type: message.type,
         message: message.message,
         hasText: Boolean(message.text),
+        segmentCount: message.segments?.length ?? 0,
         finalResult: Boolean(message.finalResult),
       }, message.type === 'ERROR' || message.type === 'AUTH_FAILED' ? 'error' : 'info', socket)
       handleAsrServerMessage(message, socket)
@@ -1185,7 +1424,7 @@ async function toggleListening() {
   isSpeechStarting.value = true
   try {
     clearSpeechPendingPreview()
-    lastAsrFinalCompact = ''
+    resetAsrSegmentState()
     await startAsrSocket(token)
     const monitorReady = await startMicMonitor()
     if (!monitorReady) throw new Error('麦克风检测未启动，请检查浏览器权限和系统输入设备')
@@ -1428,7 +1667,6 @@ function resetDemo() {
   questions.value = []
   selectedQuestionId.value = null
   interviewLines.value = []
-  lastAsrFinalCompact = ''
   selectedLineId.value = null
   editingLineId.value = null
   editingLineText.value = ''
@@ -1436,6 +1674,7 @@ function resetDemo() {
   activeAnswerIndex.value = -1
   showInterviewSetup.value = false
   hasSeenInterviewSetup.value = false
+  resetAsrSegmentState()
   clearSpeechPendingPreview()
   stopAsrStream(false)
   asrStatus.value = 'idle'
@@ -1668,13 +1907,14 @@ onUnmounted(() => {
                 <article
                   v-for="line in interviewLines"
                   :key="line.id"
-                  :class="['transcript-line', { active: line.id === selectedLineId, question: isQuestionLike(line.text) }]"
+                  :class="['transcript-line', `speaker-${getLineSpeakerId(line)}`, { active: line.id === selectedLineId, question: isQuestionLike(line.text), partial: line.hasPartial }]"
                   @click="selectLine(line)"
                 >
                   <div class="line-head">
-                    <span class="speaker-dot"></span>
-                    <strong>{{ line.source === 'speech' ? '语音识别' : '面试官' }}</strong>
+                    <span class="speaker-dot" :data-speaker="getLineSpeakerId(line)"></span>
+                    <strong>{{ getLineSpeakerLabel(line) }}</strong>
                     <small>{{ line.createdAt }}</small>
+                    <span class="line-state">{{ getLineStableStatus(line) }}</span>
                     <button type="button" @click.stop="copyLine(line)">复制</button>
                     <button type="button" @click.stop="startEditLine(line)">修改</button>
                     <button type="button" @click.stop="quickAnswer('sentence', line)">快答</button>
@@ -1691,8 +1931,9 @@ onUnmounted(() => {
 
                 <article v-if="speechInterimText" class="transcript-line pending">
                   <div class="line-head">
-                    <span class="speaker-dot"></span>
+                    <span class="speaker-dot" :data-speaker="speechPendingSpeaker?.speakerId || 'pending'"></span>
                     <strong>{{ speechPendingLabel }}</strong>
+                    <small>{{ speechPendingSpeaker?.speakerLabel || '等待提交' }}</small>
                   </div>
                   <p>{{ speechInterimText }}</p>
                 </article>

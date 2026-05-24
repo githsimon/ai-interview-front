@@ -655,6 +655,26 @@ textarea:focus {
   transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
 
+.transcript-line.speaker-1 {
+  border-color: rgba(96, 165, 250, 0.42);
+  background: rgba(18, 33, 64, 0.52);
+}
+
+.transcript-line.speaker-2 {
+  border-color: rgba(244, 114, 182, 0.4);
+  background: rgba(52, 22, 46, 0.52);
+}
+
+.transcript-line.speaker-3 {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(15, 54, 46, 0.52);
+}
+
+.transcript-line.speaker-unknown {
+  border-color: rgba(147, 123, 54, 0.52);
+  background: rgba(45, 24, 19, 0.46);
+}
+
 .transcript-line.active {
   border-color: #f59e0b;
   background: rgba(65, 34, 24, 0.62);
@@ -665,6 +685,10 @@ textarea:focus {
   border-style: dashed;
   border-color: rgba(88, 183, 255, 0.46);
   background: rgba(16, 37, 64, 0.5);
+}
+
+.transcript-line.partial {
+  border-style: dashed;
 }
 
 .line-head {
@@ -686,6 +710,22 @@ textarea:focus {
   color: #778399;
 }
 
+.line-state {
+  border: 1px solid rgba(119, 134, 160, 0.22);
+  border-radius: 999px;
+  padding: 3px 8px;
+  color: #9aa6b7;
+  background: rgba(15, 23, 42, 0.42);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.transcript-line.partial .line-state {
+  border-color: rgba(88, 183, 255, 0.28);
+  color: #bae6fd;
+  background: rgba(14, 116, 144, 0.18);
+}
+
 .line-head button {
   border: 0;
   padding: 0;
@@ -700,6 +740,37 @@ textarea:focus {
   border-radius: 999px;
   background: linear-gradient(135deg, #dffb6a, #e5f4ff 70%);
   box-shadow: 0 0 20px rgba(223, 251, 106, 0.22);
+}
+
+.speaker-dot[data-speaker="1"] {
+  background: linear-gradient(135deg, #60a5fa, #dbeafe 72%);
+  box-shadow: 0 0 20px rgba(96, 165, 250, 0.26);
+}
+
+.speaker-dot[data-speaker="2"] {
+  background: linear-gradient(135deg, #f472b6, #fce7f3 72%);
+  box-shadow: 0 0 20px rgba(244, 114, 182, 0.26);
+}
+
+.speaker-dot[data-speaker="3"] {
+  background: linear-gradient(135deg, #34d399, #d1fae5 72%);
+  box-shadow: 0 0 20px rgba(52, 211, 153, 0.26);
+}
+
+.speaker-dot[data-speaker="pending"] {
+  background: linear-gradient(135deg, #dffb6a, #e5f4ff 70%);
+}
+
+.transcript-line.speaker-1 .line-head strong {
+  color: #bfdbfe;
+}
+
+.transcript-line.speaker-2 .line-head strong {
+  color: #fbcfe8;
+}
+
+.transcript-line.speaker-3 .line-head strong {
+  color: #bbf7d0;
 }
 
 .transcript-line p {
