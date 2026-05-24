@@ -15,6 +15,7 @@ interface UploadedFile {
   uploadedAt: string
   status: 'ready' | 'uploading' | 'failed'
   message: string
+  fileSize?: number | null
 }
 
 interface Question {
@@ -32,6 +33,11 @@ interface AnswerPage {
   generatedAnswer: string
   createdAt: string
   source: QuickAnswerSource
+  matchedQuestion?: string
+  matchedAnswer?: string
+  similarityScore?: number | null
+  matchedResumeSnippets?: ResumeSnippet[]
+  provider?: string
 }
 
 interface InterviewLine {
@@ -46,27 +52,77 @@ interface InterviewLine {
 }
 
 interface InterviewAnswerRequest {
-  sessionId: string
-  question: string
-  rawChatText: string
-  source: QuickAnswerSource
-  mode: InterviewMode
-  audioMode: 'microphone'
-  resumeFileName?: string
-  questionBankFileName?: string
+  questions: string[]
+  provider: string
 }
 
 interface InterviewAnswerResponse {
   detectedQuestion?: string
+  question?: string
+  matchedQuestion?: string
+  matchedAnswer?: string
+  similarityScore?: number
+  matchedResumeSnippets?: ResumeSnippet[]
   generatedAnswer?: string
   answer?: string
   answerPoints?: string[]
   followUpTips?: string[]
   basis?: string
+  provider?: string
 }
 
 interface AuthResponseData {
   token?: string
+}
+
+interface ResumeInfo {
+  id: number
+  fileName?: string | null
+  fileType?: string | null
+  fileSize?: number | null
+  uploadedAt?: string | null
+  updatedAt?: string | null
+  hasTextContent?: boolean
+  profileSummary?: string | null
+}
+
+interface KnowledgeImportFailure {
+  index: number
+  reason: string
+}
+
+interface KnowledgeImportResult {
+  fileName?: string | null
+  fileType?: string | null
+  fileSize?: number | null
+  totalCount?: number
+  successCount?: number
+  failedCount?: number
+  failures?: KnowledgeImportFailure[]
+  uploadedAt?: string | null
+}
+
+interface KnowledgeItem {
+  id: number
+  question: string
+  answer: string
+  category?: string | null
+  tags: string[]
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+
+interface KnowledgePage {
+  items: KnowledgeItem[]
+  page: number
+  size: number
+  total: number
+}
+
+interface ResumeSnippet {
+  sourceId?: number
+  content: string
+  similarityScore?: number
 }
 
 interface AsrClientMessage {
@@ -202,6 +258,21 @@ const interviewEndpoints = {
   answer: (sessionId: string) => `/api/interview-sessions/${encodeURIComponent(sessionId)}/answer`,
 }
 
+const resumeEndpoints = {
+  upload: '/api/resumes/upload',
+  text: '/api/resumes/text',
+  current: '/api/resumes/current',
+}
+
+const knowledgeEndpoints = {
+  import: '/api/knowledge/import',
+  items: (page = 0, size = 20) => `/api/knowledge/items?page=${page}&size=${size}`,
+  createItem: '/api/knowledge/items',
+  deleteItem: (id: number) => `/api/knowledge/items/${encodeURIComponent(String(id))}`,
+}
+
+const quickAnswerEndpoint = '/api/quick-answer'
+
 interface ApiPayload {
   code?: number | string
   message?: string
@@ -244,6 +315,26 @@ const activeTab = ref<WorkspaceTab>('resume')
 const isSidebarOpen = ref(false)
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
+const currentResume = ref<ResumeInfo | null>(null)
+const resumeTextDraft = ref('')
+const isResumeLoading = ref(false)
+const isResumeTextSaving = ref(false)
+const knowledgeItems = ref<KnowledgeItem[]>([])
+const knowledgePage = ref<KnowledgePage>({
+  items: [],
+  page: 0,
+  size: 20,
+  total: 0,
+})
+const isKnowledgeLoading = ref(false)
+const isKnowledgeCreating = ref(false)
+const deletingKnowledgeItemIds = ref<Set<number>>(new Set())
+const knowledgeForm = reactive({
+  question: '',
+  answer: '',
+  category: '',
+  tags: '',
+})
 const sessionState = ref<SessionState>('draft')
 const interviewSessions = ref<InterviewSessionSummary[]>([])
 const activeInterviewSession = ref<InterviewSessionDetail | null>(null)
@@ -255,7 +346,7 @@ const isInterviewDetailLoading = ref(false)
 const showCreateInterviewModal = ref(false)
 const isCreatingInterview = ref(false)
 const createInterviewError = ref('')
-const chatDraft = ref('面试官：请介绍一下你最近做过的高并发项目？\n面试官：为什么你们当时选择消息队列削峰？')
+const chatDraft = ref('')
 const chatLog = ref('')
 const questions = ref<Question[]>([])
 const selectedQuestionId = ref<number | null>(null)
@@ -362,7 +453,7 @@ const activeTabMeta = computed(() => {
       return {
         title: '题库资料',
         subtitle: '上传题库文件，让回答更贴近你的标准答案。',
-        hint: questionBank.value ? '题库已上传' : '当前没有题库文件',
+        hint: questionBank.value || knowledgeItems.value.length ? '题库已准备' : '当前没有题库文件',
       }
     case 'session':
       return {
@@ -388,7 +479,7 @@ const activeTabMeta = computed(() => {
 const progressItems = computed(() => [
   { label: '邮箱登录', done: isLoggedIn.value },
   { label: '上传简历', done: Boolean(resume.value) },
-  { label: '上传题库', done: Boolean(questionBank.value) },
+  { label: '上传题库', done: Boolean(questionBank.value) || knowledgeItems.value.length > 0 },
   { label: '创建面试', done: sessionState.value !== 'draft' || interviewSessions.value.length > 0 },
 ])
 
@@ -475,6 +566,39 @@ async function requestJson<T>(url: string, body: Record<string, unknown>, auth =
   return requestApi<T>(url, { method: 'POST', body, auth })
 }
 
+async function requestForm<T>(url: string, formData: FormData, auth = false) {
+  const headers: Record<string, string> = {}
+  if (auth) {
+    const token = getAuthToken()
+    if (!token) throw new ApiRequestError('登录态已失效，请重新登录后再试', 'UNAUTHORIZED', 401)
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: formData,
+  })
+
+  let data: unknown = null
+  try {
+    data = (await response.json()) as T
+  } catch {
+    data = null
+  }
+
+  if (!response.ok) {
+    const message = getApiMessage(data)
+    throw new ApiRequestError(message || '上传失败，请稍后再试', getApiCode(data), response.status)
+  }
+
+  if (isBusinessError(data)) {
+    throw new ApiRequestError(getApiMessage(data) || '上传失败，请稍后再试', getApiCode(data), response.status)
+  }
+
+  return data as T
+}
+
 function startCodeCountdown() {
   codeCountdown.value = 60
   window.clearInterval(codeTimer)
@@ -542,6 +666,17 @@ function logout() {
   userEmail.value = ''
   isSidebarOpen.value = false
   activeTab.value = 'resume'
+  resume.value = null
+  questionBank.value = null
+  currentResume.value = null
+  resumeTextDraft.value = ''
+  knowledgeItems.value = []
+  knowledgePage.value = {
+    items: [],
+    page: 0,
+    size: 20,
+    total: 0,
+  }
   interviewSessions.value = []
   activeInterviewSession.value = null
   interviewSessionId.value = ''
@@ -579,6 +714,7 @@ async function login() {
     const payload = data && typeof data === 'object' && 'data' in data ? (data as ApiPayload).data : data
     const authData = (payload && typeof payload === 'object' ? payload : {}) as AuthResponseData
     persistLogin(loginForm.email, authData.token ?? '')
+    void loadWorkspaceData()
     showToast('登录成功，已进入工作台')
   } catch (error) {
     if (error instanceof TypeError) {
@@ -613,6 +749,140 @@ async function sendLoginCode() {
   }
 }
 
+function formatDisplayDate(value?: string | null) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
+function formatFileSize(size?: number | null) {
+  if (!size || size <= 0) return ''
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))}KB`
+  return `${(size / 1024 / 1024).toFixed(1)}MB`
+}
+
+function fileToUploadedResume(data: ResumeInfo): UploadedFile {
+  const uploadedAt = formatDisplayDate(data.uploadedAt || data.updatedAt)
+  const sizeText = formatFileSize(data.fileSize)
+  const summary = data.profileSummary?.trim()
+  return {
+    name: data.fileName || '文本简历',
+    uploadedAt,
+    status: 'ready',
+    fileSize: data.fileSize ?? null,
+    message: summary
+      ? `已解析：${summary}`
+      : data.hasTextContent
+        ? '已解析简历文本，可用于个性化回答'
+        : sizeText
+          ? `已保存文件，大小 ${sizeText}`
+          : '已保存简历',
+  }
+}
+
+function fileToUploadedKnowledge(data: KnowledgeImportResult): UploadedFile {
+  const uploadedAt = formatDisplayDate(data.uploadedAt)
+  const successCount = data.successCount ?? 0
+  const failedCount = data.failedCount ?? 0
+  const countMessage = data.totalCount !== undefined
+    ? `已导入 ${successCount}/${data.totalCount} 条`
+    : '已上传知识库'
+  return {
+    name: data.fileName || '知识库文件',
+    uploadedAt,
+    status: failedCount > 0 ? 'failed' : 'ready',
+    fileSize: data.fileSize ?? null,
+    message: failedCount > 0 ? `${countMessage}，${failedCount} 条失败` : `${countMessage}，快答将优先参考题库`,
+  }
+}
+
+function normalizeKnowledgeItem(data: unknown): KnowledgeItem | null {
+  if (!data || typeof data !== 'object') return null
+  const item = data as Partial<KnowledgeItem>
+  const id = Number(item.id)
+  if (!Number.isFinite(id)) return null
+  const rawTags = (data as { tags?: unknown }).tags
+  const tags = Array.isArray(rawTags)
+    ? rawTags.map(String).filter(Boolean)
+    : typeof rawTags === 'string'
+      ? rawTags.split(/[,，]/).map((tag: string) => tag.trim()).filter(Boolean)
+      : []
+  return {
+    id,
+    question: String(item.question || ''),
+    answer: String(item.answer || ''),
+    category: item.category ?? '',
+    tags,
+    createdAt: item.createdAt ?? null,
+    updatedAt: item.updatedAt ?? null,
+  }
+}
+
+function normalizeKnowledgePage(data: unknown): KnowledgePage {
+  const pageData = data && typeof data === 'object' ? data as Partial<KnowledgePage> : {}
+  const items = Array.isArray(pageData.items)
+    ? pageData.items.map(normalizeKnowledgeItem).filter((item): item is KnowledgeItem => Boolean(item))
+    : []
+  return {
+    items,
+    page: normalizePositiveInteger(pageData.page),
+    size: normalizePositiveInteger(pageData.size, 20) || 20,
+    total: normalizePositiveInteger(pageData.total, items.length),
+  }
+}
+
+async function loadCurrentResume() {
+  if (!isLoggedIn.value) return
+  isResumeLoading.value = true
+  try {
+    const response = await requestApi<unknown>(resumeEndpoints.current, { method: 'GET', auth: true })
+    const data = getApiData<ResumeInfo | null>(response)
+    currentResume.value = data
+    resume.value = data ? fileToUploadedResume(data) : null
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(error instanceof Error ? error.message : '简历状态加载失败')
+  } finally {
+    isResumeLoading.value = false
+  }
+}
+
+async function loadKnowledgeItems(page = knowledgePage.value.page) {
+  if (!isLoggedIn.value) return
+  isKnowledgeLoading.value = true
+  try {
+    const response = await requestApi<unknown>(knowledgeEndpoints.items(page, knowledgePage.value.size), { method: 'GET', auth: true })
+    const nextPage = normalizeKnowledgePage(getApiData(response))
+    knowledgePage.value = nextPage
+    knowledgeItems.value = nextPage.items
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(error instanceof Error ? error.message : '题库列表加载失败')
+  } finally {
+    isKnowledgeLoading.value = false
+  }
+}
+
+async function loadWorkspaceData() {
+  if (!isLoggedIn.value) return
+  await Promise.all([
+    loadCurrentResume(),
+    loadKnowledgeItems(0),
+  ])
+}
+
 function openTab(tab: WorkspaceTab) {
   if (tab === 'interview') {
     enterInterviewPage()
@@ -624,6 +894,10 @@ function openTab(tab: WorkspaceTab) {
   if (tab === 'session') {
     clearInterviewRoute()
     void loadInterviewSessions()
+  } else if (tab === 'resume') {
+    void loadCurrentResume()
+  } else if (tab === 'knowledge') {
+    void loadKnowledgeItems(0)
   }
 }
 
@@ -631,15 +905,23 @@ function toggleSidebar() {
   isSidebarOpen.value = !isSidebarOpen.value
 }
 
-function uploadFile(kind: UploadKind, event: Event) {
+async function uploadFile(kind: UploadKind, event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
 
   if (!file) return
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
   const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
   if (!acceptedExtensions.includes(extension)) {
     showToast('仅支持 PDF、DOC、DOCX 文件')
+    return
+  }
+  if (file.size <= 0) {
+    showToast('文件内容为空，请重新选择')
     return
   }
   if (file.size > 10 * 1024 * 1024) {
@@ -652,27 +934,173 @@ function uploadFile(kind: UploadKind, event: Event) {
     name: file.name,
     uploadedAt: '',
     status: 'uploading',
-    message: '上传中，正在模拟解析文件内容',
+    message: kind === 'resume' ? '上传中，正在解析简历内容' : '上传中，正在导入题库内容',
   }
 
-  window.setTimeout(() => {
+  const formData = new FormData()
+  formData.append('file', file)
+
+  try {
+    if (kind === 'resume') {
+      const response = await requestForm<unknown>(resumeEndpoints.upload, formData, true)
+      const data = getApiData<ResumeInfo>(response)
+      currentResume.value = data
+      resume.value = fileToUploadedResume(data)
+      showToast('简历上传成功')
+      return
+    }
+
+    const response = await requestForm<unknown>(knowledgeEndpoints.import, formData, true)
+    const data = getApiData<KnowledgeImportResult>(response)
+    questionBank.value = fileToUploadedKnowledge(data)
+    await loadKnowledgeItems(0)
+    if (data.failedCount && data.failedCount > 0) {
+      const firstFailure = data.failures?.[0]
+      showToast(firstFailure ? `题库部分导入失败：第 ${firstFailure.index} 条 ${firstFailure.reason}` : '题库部分导入失败，请检查文件内容')
+    } else {
+      showToast('题库上传成功')
+    }
+  } catch (error) {
     target.value = {
       name: file.name,
-      uploadedAt: new Intl.DateTimeFormat('zh-CN', {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date()),
-      status: 'ready',
-      message: kind === 'resume' ? '已解析个人经历，可用于个性化回答' : '已解析题库内容，将优先作为答案依据',
+      uploadedAt: '',
+      status: 'failed',
+      message: error instanceof Error ? error.message : '上传失败，请稍后重试',
     }
-  }, 850)
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(target.value.message)
+  }
 }
 
 function clearFile(kind: UploadKind) {
   if (kind === 'resume') resume.value = null
   if (kind === 'questionBank') questionBank.value = null
+}
+
+async function saveResumeText() {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
+  const textContent = resumeTextDraft.value.trim()
+  if (textContent.length < 20) {
+    showToast('请至少输入 20 个字的简历正文')
+    return
+  }
+
+  isResumeTextSaving.value = true
+  try {
+    const response = await requestJson<unknown>(resumeEndpoints.text, { textContent }, true)
+    const data = getApiData<ResumeInfo>(response)
+    currentResume.value = data
+    resume.value = fileToUploadedResume(data)
+    resumeTextDraft.value = ''
+    showToast('文本简历已保存')
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(error instanceof Error ? error.message : '文本简历保存失败')
+  } finally {
+    isResumeTextSaving.value = false
+  }
+}
+
+function resetKnowledgeForm() {
+  knowledgeForm.question = ''
+  knowledgeForm.answer = ''
+  knowledgeForm.category = ''
+  knowledgeForm.tags = ''
+}
+
+async function createKnowledgeItem() {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
+  if (!knowledgeForm.question.trim() || !knowledgeForm.answer.trim()) {
+    showToast('请填写题目和答案')
+    return
+  }
+
+  isKnowledgeCreating.value = true
+  try {
+    const response = await requestJson<unknown>(knowledgeEndpoints.createItem, {
+      question: knowledgeForm.question.trim(),
+      answer: knowledgeForm.answer.trim(),
+      category: knowledgeForm.category.trim(),
+      tags: knowledgeForm.tags.split(/[,，\n]/).map((tag) => tag.trim()).filter(Boolean),
+    }, true)
+    const item = normalizeKnowledgeItem(getApiData(response))
+    if (item) {
+      knowledgeItems.value = [item, ...knowledgeItems.value]
+      knowledgePage.value = {
+        ...knowledgePage.value,
+        total: knowledgePage.value.total + 1,
+      }
+    } else {
+      await loadKnowledgeItems(0)
+    }
+    questionBank.value = questionBank.value ?? {
+      name: '手动题库',
+      uploadedAt: formatDisplayDate(new Date().toISOString()),
+      status: 'ready',
+      message: '已新增题库条目，快答将优先参考题库',
+    }
+    resetKnowledgeForm()
+    showToast('题库条目已新增')
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(error instanceof Error ? error.message : '题库条目保存失败')
+  } finally {
+    isKnowledgeCreating.value = false
+  }
+}
+
+function setKnowledgeItemDeleting(itemId: number, deleting: boolean) {
+  const nextIds = new Set(deletingKnowledgeItemIds.value)
+  if (deleting) {
+    nextIds.add(itemId)
+  } else {
+    nextIds.delete(itemId)
+  }
+  deletingKnowledgeItemIds.value = nextIds
+}
+
+function isKnowledgeItemDeleting(itemId: number) {
+  return deletingKnowledgeItemIds.value.has(itemId)
+}
+
+async function deleteKnowledgeItem(item: KnowledgeItem) {
+  if (isKnowledgeItemDeleting(item.id)) return
+  const confirmed = window.confirm('删除后该条题库不会再参与快答检索。确定删除吗？')
+  if (!confirmed) return
+
+  setKnowledgeItemDeleting(item.id, true)
+  try {
+    await requestApi<unknown>(knowledgeEndpoints.deleteItem(item.id), { method: 'DELETE', auth: true })
+    knowledgeItems.value = knowledgeItems.value.filter((current) => current.id !== item.id)
+    knowledgePage.value = {
+      ...knowledgePage.value,
+      total: Math.max(0, knowledgePage.value.total - 1),
+    }
+    showToast('题库条目已删除')
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(error instanceof Error ? error.message : '删除失败，请稍后重试')
+  } finally {
+    setKnowledgeItemDeleting(item.id, false)
+  }
 }
 
 function isSessionDeleting(sessionId: number) {
@@ -937,7 +1365,7 @@ async function deleteInterviewSession(session: InterviewSessionSummary | Intervi
 function resetInterviewWorkspace() {
   stopAsrStream(false)
   chatLog.value = ''
-  chatDraft.value = '面试官：请介绍一下你最近做过的高并发项目？\n面试官：为什么你们当时选择消息队列削峰？'
+  chatDraft.value = ''
   questions.value = []
   selectedQuestionId.value = null
   interviewLines.value = []
@@ -2204,16 +2632,25 @@ function normalizeAnswerPage(data: unknown, question: string, source: QuickAnswe
     : data
   const answerData = (payload && typeof payload === 'object' ? payload : {}) as InterviewAnswerResponse
   const fallback = buildFallbackAnswer(question, source)
+  const basisParts = []
+  if (answerData.matchedQuestion) basisParts.push(`题库命中：${answerData.matchedQuestion}`)
+  if (Array.isArray(answerData.matchedResumeSnippets) && answerData.matchedResumeSnippets.length) basisParts.push('已结合简历经历')
+  if (answerData.provider) basisParts.push(`模型：${answerData.provider}`)
 
   return {
     id: Date.now(),
-    question: answerData.detectedQuestion || question,
-    basis: answerData.basis || fallback.basis,
+    question: answerData.detectedQuestion || answerData.question || question,
+    basis: answerData.basis || (basisParts.length ? basisParts.join(' · ') : fallback.basis),
     answerPoints: Array.isArray(answerData.answerPoints) && answerData.answerPoints.length ? answerData.answerPoints : fallback.answerPoints,
     followUpTips: Array.isArray(answerData.followUpTips) ? answerData.followUpTips : fallback.followUpTips,
     generatedAnswer: answerData.generatedAnswer || answerData.answer || fallback.generatedAnswer,
     createdAt: formatTime(),
     source,
+    matchedQuestion: answerData.matchedQuestion,
+    matchedAnswer: answerData.matchedAnswer,
+    similarityScore: typeof answerData.similarityScore === 'number' ? answerData.similarityScore : null,
+    matchedResumeSnippets: Array.isArray(answerData.matchedResumeSnippets) ? answerData.matchedResumeSnippets : [],
+    provider: answerData.provider,
   }
 }
 
@@ -2244,21 +2681,23 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
   }, 260)
 
   const requestBody: InterviewAnswerRequest = {
-    sessionId: interviewSessionId.value,
-    question: target.text,
-    rawChatText: rawInterviewText.value,
-    source,
-    mode: interviewMode.value,
-    audioMode: 'microphone',
-    resumeFileName: resume.value?.name,
-    questionBankFileName: questionBank.value?.name,
+    questions: [rawInterviewText.value || target.text],
+    provider: 'deepseek',
   }
 
   try {
-    const data = await requestJson<unknown>(interviewEndpoints.answer(interviewSessionId.value), requestBody as unknown as Record<string, unknown>, true)
+    const data = await requestJson<unknown>(quickAnswerEndpoint, requestBody as unknown as Record<string, unknown>, true)
     pushAnswerPage(normalizeAnswerPage(data, target.text, source))
     showToast('回答建议已生成')
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    if (!(error instanceof TypeError)) {
+      showToast(error instanceof Error ? error.message : '快答生成失败，请稍后重试')
+      return
+    }
     window.setTimeout(() => {
       pushAnswerPage(buildFallbackAnswer(target.text, source))
       showToast('后端未连接，已使用演示回答')
@@ -2325,8 +2764,10 @@ onMounted(() => {
   const routeSessionId = getSessionIdFromPath()
   if (isLoggedIn.value && routeSessionId) {
     void loadInterviewDetail(routeSessionId)
+    void loadWorkspaceData()
   } else if (isLoggedIn.value) {
     void loadInterviewSessions()
+    void loadWorkspaceData()
   }
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('resize', handleResize)
@@ -2449,16 +2890,27 @@ onUnmounted(() => {
             <div v-if="activeTab === 'resume'" class="setup-block">
               <div class="setup-heading">
                 <strong>简历</strong>
-                <span>{{ resume ? '已准备' : '未上传' }}</span>
+                <span>{{ isResumeLoading ? '同步中' : resume ? '已准备' : '未上传' }}</span>
               </div>
-              <p>用于把回答贴合你的个人经历。</p>
+              <p>上传文件或粘贴正文，快答会自然结合你的项目和技能。</p>
               <label class="secondary-button">
-                上传简历
+                {{ resume?.status === 'uploading' ? '上传中' : '上传简历' }}
                 <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('resume', $event)" />
               </label>
+              <div class="resume-text-box">
+                <textarea
+                  v-model="resumeTextDraft"
+                  rows="5"
+                  maxlength="12000"
+                  placeholder="也可以直接粘贴文本简历，保存后参与快答检索"
+                />
+                <button class="secondary-button" type="button" :disabled="isResumeTextSaving || !resumeTextDraft.trim()" @click="saveResumeText">
+                  {{ isResumeTextSaving ? '保存中' : '保存文本简历' }}
+                </button>
+              </div>
               <div v-if="resume" class="file-row">
                 <span>{{ resume.name }}</span>
-                <small>{{ resume.status === 'uploading' ? resume.message : `${resume.uploadedAt} · ${resume.message}` }}</small>
+                <small>{{ resume.status === 'uploading' ? resume.message : `${resume.uploadedAt || '刚刚'} · ${resume.message}` }}</small>
                 <button @click="clearFile('resume')">删除</button>
               </div>
             </div>
@@ -2466,17 +2918,49 @@ onUnmounted(() => {
             <div v-if="activeTab === 'knowledge'" class="setup-block">
               <div class="setup-heading">
                 <strong>题库</strong>
-                <span>{{ questionBank ? '已准备' : '可选' }}</span>
+                <span>{{ isKnowledgeLoading ? '同步中' : questionBank || knowledgeItems.length ? '已准备' : '可选' }}</span>
               </div>
-              <p>优先参考题库生成更稳定的答案。</p>
+              <p>上传题库文件会覆盖旧题库，也可以手动新增单条问答。</p>
               <label class="secondary-button">
-                上传题库
+                {{ questionBank?.status === 'uploading' ? '上传中' : '上传题库' }}
                 <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('questionBank', $event)" />
               </label>
               <div v-if="questionBank" class="file-row">
                 <span>{{ questionBank.name }}</span>
-                <small>{{ questionBank.status === 'uploading' ? questionBank.message : `${questionBank.uploadedAt} · ${questionBank.message}` }}</small>
+                <small>{{ questionBank.status === 'uploading' ? questionBank.message : `${questionBank.uploadedAt || '刚刚'} · ${questionBank.message}` }}</small>
                 <button @click="clearFile('questionBank')">删除</button>
+              </div>
+
+              <form class="knowledge-form" @submit.prevent="createKnowledgeItem">
+                <input v-model.trim="knowledgeForm.question" type="text" maxlength="500" placeholder="新增题目，例如：HashMap 是怎么扩容的？" />
+                <textarea v-model.trim="knowledgeForm.answer" rows="4" maxlength="4000" placeholder="填写参考答案" />
+                <div>
+                  <input v-model.trim="knowledgeForm.category" type="text" maxlength="80" placeholder="分类，例如：Java" />
+                  <input v-model.trim="knowledgeForm.tags" type="text" maxlength="200" placeholder="标签，用逗号分隔" />
+                  <button class="secondary-button" type="submit" :disabled="isKnowledgeCreating">
+                    {{ isKnowledgeCreating ? '保存中' : '新增题库' }}
+                  </button>
+                </div>
+              </form>
+
+              <div class="knowledge-list">
+                <div class="knowledge-list-head">
+                  <strong>题库条目</strong>
+                  <span>{{ knowledgePage.total }} 条</span>
+                  <button type="button" :disabled="isKnowledgeLoading" @click="loadKnowledgeItems(0)">刷新</button>
+                </div>
+                <div v-if="isKnowledgeLoading" class="mini-loading">正在加载题库...</div>
+                <div v-else-if="knowledgeItems.length === 0" class="mini-empty">暂无题库条目，上传文件或手动新增后会显示在这里。</div>
+                <article v-for="item in knowledgeItems" v-else :key="item.id" class="knowledge-item">
+                  <div>
+                    <strong>{{ item.question }}</strong>
+                    <small>{{ item.category || '未分类' }}<template v-if="item.tags.length"> · {{ item.tags.join('，') }}</template></small>
+                  </div>
+                  <p>{{ item.answer }}</p>
+                  <button type="button" :disabled="isKnowledgeItemDeleting(item.id)" @click="deleteKnowledgeItem(item)">
+                    {{ isKnowledgeItemDeleting(item.id) ? '删除中' : '删除' }}
+                  </button>
+                </article>
               </div>
             </div>
           </div>
@@ -2682,6 +3166,19 @@ onUnmounted(() => {
                     <li v-for="point in currentAnswerPage.answerPoints" :key="point">{{ point }}</li>
                   </ul>
                 </section>
+                <section v-if="currentAnswerPage.matchedQuestion || currentAnswerPage.matchedAnswer">
+                  <h2>题库依据</h2>
+                  <p v-if="currentAnswerPage.matchedQuestion">命中问题：{{ currentAnswerPage.matchedQuestion }}<template v-if="currentAnswerPage.similarityScore">（相似度 {{ Math.round(currentAnswerPage.similarityScore * 100) }}%）</template></p>
+                  <p v-if="currentAnswerPage.matchedAnswer">{{ currentAnswerPage.matchedAnswer }}</p>
+                </section>
+                <section v-if="currentAnswerPage.matchedResumeSnippets?.length">
+                  <h2>简历依据</h2>
+                  <ul>
+                    <li v-for="snippet in currentAnswerPage.matchedResumeSnippets" :key="`${snippet.sourceId || 'resume'}-${snippet.content}`">
+                      {{ snippet.content }}<template v-if="snippet.similarityScore">（{{ Math.round(snippet.similarityScore * 100) }}%）</template>
+                    </li>
+                  </ul>
+                </section>
                 <section>
                   <h2>可能追问</h2>
                   <ul>
@@ -2704,11 +3201,14 @@ onUnmounted(() => {
           </div>
 
           <footer class="interview-bottom-bar">
-            <textarea
-              v-model="chatDraft"
-              placeholder="如果突发情况或回答文字问题，可以在这里手动输入，回车发送"
-              @keydown.enter.exact.prevent="appendManualInterviewText"
-            />
+            <div class="manual-question-box">
+              <textarea
+                v-model="chatDraft"
+                rows="2"
+                placeholder="粘贴或输入面试官的问题，回车加入识别记录"
+                @keydown.enter.exact.prevent="appendManualInterviewText"
+              />
+            </div>
             <div class="bottom-actions">
               <button class="ghost-button" type="button" disabled>截图答题</button>
               <button :class="['shortcut-button', { pulse: shortcutPulse }]" type="button" @click="quickAnswer('button')">
