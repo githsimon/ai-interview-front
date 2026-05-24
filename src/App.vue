@@ -380,8 +380,6 @@ const viewportWidth = ref(1280)
 const toast = ref('')
 const shortcutPulse = ref(false)
 const transcriptPanelRef = ref<HTMLElement | null>(null)
-const editingLineId = ref<number | null>(null)
-const editingLineText = ref('')
 const micLevel = ref(0)
 const micMonitorState = ref<MicMonitorState>('idle')
 const lastSpeechTextAt = ref(0)
@@ -1370,8 +1368,6 @@ function resetInterviewWorkspace() {
   selectedQuestionId.value = null
   interviewLines.value = []
   selectedLineId.value = null
-  editingLineId.value = null
-  editingLineText.value = ''
   answerPages.value = []
   activeAnswerIndex.value = -1
   showInterviewSetup.value = false
@@ -2559,29 +2555,6 @@ function syncInterviewTextFromLines(showNoQuestionToast = false) {
   }
 }
 
-function startEditLine(line: InterviewLine) {
-  editingLineId.value = line.id
-  editingLineText.value = line.text
-}
-
-function cancelEditLine() {
-  editingLineId.value = null
-  editingLineText.value = ''
-}
-
-function saveEditedLine(line: InterviewLine) {
-  const nextText = normalizeLineText(editingLineText.value)
-  if (!nextText) {
-    showToast('修改内容不能为空')
-    return
-  }
-  line.text = nextText
-  selectedLineId.value = line.id
-  cancelEditLine()
-  syncInterviewTextFromLines(true)
-  showToast('已更新识别文字')
-}
-
 function commitManualDraft(showEmptyToast = true) {
   if (!chatDraft.value.trim()) {
     if (showEmptyToast) showToast('请先输入或粘贴面试对话')
@@ -2635,12 +2608,16 @@ function normalizeAnswerPage(data: unknown, question: string, source: QuickAnswe
   const basisParts = []
   if (answerData.matchedQuestion) basisParts.push(`题库命中：${answerData.matchedQuestion}`)
   if (Array.isArray(answerData.matchedResumeSnippets) && answerData.matchedResumeSnippets.length) basisParts.push('已结合简历经历')
-  if (answerData.provider) basisParts.push(`模型：${answerData.provider}`)
+  const basis = (answerData.basis || basisParts.join(' · ') || fallback.basis)
+    .split(' · ')
+    .map((part) => part.trim())
+    .filter((part) => part && !part.startsWith('模型：'))
+    .join(' · ')
 
   return {
     id: Date.now(),
     question: answerData.detectedQuestion || answerData.question || question,
-    basis: answerData.basis || (basisParts.length ? basisParts.join(' · ') : fallback.basis),
+    basis,
     answerPoints: Array.isArray(answerData.answerPoints) && answerData.answerPoints.length ? answerData.answerPoints : fallback.answerPoints,
     followUpTips: Array.isArray(answerData.followUpTips) ? answerData.followUpTips : fallback.followUpTips,
     generatedAnswer: answerData.generatedAnswer || answerData.answer || fallback.generatedAnswer,
@@ -2680,8 +2657,9 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
     shortcutPulse.value = false
   }, 260)
 
+  const questionPayload = line ? target.text : (rawInterviewText.value || target.text)
   const requestBody: InterviewAnswerRequest = {
-    questions: [rawInterviewText.value || target.text],
+    questions: [questionPayload],
     provider: 'deepseek',
   }
 
@@ -3114,17 +3092,9 @@ onUnmounted(() => {
                     <small>{{ line.createdAt }}</small>
                     <span class="line-state">{{ getLineStableStatus(line) }}</span>
                     <button type="button" @click.stop="copyLine(line)">复制</button>
-                    <button type="button" @click.stop="startEditLine(line)">修改</button>
                     <button type="button" @click.stop="quickAnswer('sentence', line)">快答</button>
                   </div>
-                  <div v-if="editingLineId === line.id" class="line-editor" @click.stop>
-                    <textarea v-model="editingLineText" rows="3" @keydown.enter.exact.prevent="saveEditedLine(line)" />
-                    <div class="line-editor-actions">
-                      <button type="button" @click="cancelEditLine">取消</button>
-                      <button type="button" @click="saveEditedLine(line)">保存</button>
-                    </div>
-                  </div>
-                  <p v-else>{{ line.text }}</p>
+                  <p>{{ line.text }}</p>
                 </article>
 
                 <article v-if="speechInterimText" class="transcript-line pending">
@@ -3155,36 +3125,36 @@ onUnmounted(() => {
               </div>
 
               <div v-else-if="currentAnswerPage" class="answer-page">
-                <span class="answer-basis">{{ currentAnswerPage.basis }}</span>
-                <section>
-                  <h2>简要回答</h2>
-                  <p>{{ currentAnswerPage.generatedAnswer }}</p>
-                </section>
-                <section>
-                  <h2>回答要点</h2>
-                  <ul>
-                    <li v-for="point in currentAnswerPage.answerPoints" :key="point">{{ point }}</li>
-                  </ul>
-                </section>
-                <section v-if="currentAnswerPage.matchedQuestion || currentAnswerPage.matchedAnswer">
-                  <h2>题库依据</h2>
-                  <p v-if="currentAnswerPage.matchedQuestion">命中问题：{{ currentAnswerPage.matchedQuestion }}<template v-if="currentAnswerPage.similarityScore">（相似度 {{ Math.round(currentAnswerPage.similarityScore * 100) }}%）</template></p>
-                  <p v-if="currentAnswerPage.matchedAnswer">{{ currentAnswerPage.matchedAnswer }}</p>
-                </section>
-                <section v-if="currentAnswerPage.matchedResumeSnippets?.length">
-                  <h2>简历依据</h2>
-                  <ul>
-                    <li v-for="snippet in currentAnswerPage.matchedResumeSnippets" :key="`${snippet.sourceId || 'resume'}-${snippet.content}`">
-                      {{ snippet.content }}<template v-if="snippet.similarityScore">（{{ Math.round(snippet.similarityScore * 100) }}%）</template>
-                    </li>
-                  </ul>
-                </section>
-                <section>
-                  <h2>可能追问</h2>
-                  <ul>
-                    <li v-for="tip in currentAnswerPage.followUpTips" :key="tip">{{ tip }}</li>
-                  </ul>
-                </section>
+                <p class="answer-main">{{ currentAnswerPage.generatedAnswer }}</p>
+                <span v-if="currentAnswerPage.basis" class="answer-basis">{{ currentAnswerPage.basis }}</span>
+                <details class="answer-support">
+                  <summary>要点 / 依据 / 追问</summary>
+                  <section>
+                    <h2>回答要点</h2>
+                    <ul>
+                      <li v-for="point in currentAnswerPage.answerPoints" :key="point">{{ point }}</li>
+                    </ul>
+                  </section>
+                  <section v-if="currentAnswerPage.matchedQuestion || currentAnswerPage.matchedAnswer">
+                    <h2>题库依据</h2>
+                    <p v-if="currentAnswerPage.matchedQuestion">命中问题：{{ currentAnswerPage.matchedQuestion }}<template v-if="currentAnswerPage.similarityScore">（相似度 {{ Math.round(currentAnswerPage.similarityScore * 100) }}%）</template></p>
+                    <p v-if="currentAnswerPage.matchedAnswer">{{ currentAnswerPage.matchedAnswer }}</p>
+                  </section>
+                  <section v-if="currentAnswerPage.matchedResumeSnippets?.length">
+                    <h2>简历依据</h2>
+                    <ul>
+                      <li v-for="snippet in currentAnswerPage.matchedResumeSnippets" :key="`${snippet.sourceId || 'resume'}-${snippet.content}`">
+                        {{ snippet.content }}<template v-if="snippet.similarityScore">（{{ Math.round(snippet.similarityScore * 100) }}%）</template>
+                      </li>
+                    </ul>
+                  </section>
+                  <section>
+                    <h2>可能追问</h2>
+                    <ul>
+                      <li v-for="tip in currentAnswerPage.followUpTips" :key="tip">{{ tip }}</li>
+                    </ul>
+                  </section>
+                </details>
               </div>
 
               <div v-else class="empty-answer room-empty-answer">

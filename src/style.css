@@ -809,46 +809,6 @@ textarea:focus {
   line-height: 1.7;
 }
 
-.line-editor {
-  display: grid;
-  gap: 10px;
-}
-
-.line-editor textarea {
-  width: 100%;
-  min-height: 88px;
-  resize: vertical;
-  border: 1px solid rgba(245, 158, 11, 0.34);
-  border-radius: 8px;
-  padding: 10px 12px;
-  color: #f8fafc;
-  background: rgba(6, 9, 20, 0.9);
-  font: inherit;
-  line-height: 1.65;
-  outline: none;
-}
-
-.line-editor textarea:focus {
-  border-color: #f59e0b;
-  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.13);
-}
-
-.line-editor-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-}
-
-.line-editor-actions button {
-  min-height: 32px;
-  border: 1px solid rgba(120, 136, 164, 0.28);
-  border-radius: 8px;
-  padding: 0 12px;
-  color: #d7dde7;
-  background: rgba(11, 16, 28, 0.86);
-  font-weight: 900;
-}
-
 .answer-pages-panel {
   position: relative;
   min-width: 0;
@@ -863,14 +823,14 @@ textarea:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  gap: 14px;
   min-width: 0;
-  padding: 28px 28px 14px;
+  padding: 20px 28px 10px;
 }
 
 .answer-page-head > div {
   display: grid;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -881,8 +841,8 @@ textarea:focus {
 
 .answer-page-head strong {
   color: #f8fafc;
-  font-size: 20px;
-  line-height: 1.45;
+  font-size: 18px;
+  line-height: 1.35;
 }
 
 .answer-loading,
@@ -904,34 +864,58 @@ textarea:focus {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px 0 24px;
+  padding: 4px 0 18px;
   color: #dce4ef;
+  line-height: 1.75;
+}
+
+.answer-main {
+  margin: 0 0 12px;
+  color: #f8fafc;
+  font-size: 18px;
   line-height: 1.8;
 }
 
 .answer-basis {
   display: inline-flex;
+  max-width: 100%;
   width: fit-content;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
   border-radius: 999px;
-  padding: 7px 12px;
-  color: #062017;
-  background: #6ee7b7;
+  padding: 4px 9px;
+  color: #a7f3d0;
+  background: rgba(20, 184, 166, 0.12);
+  border: 1px solid rgba(94, 234, 212, 0.22);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.35;
+}
+
+.answer-support {
+  margin-top: 6px;
+  border-top: 1px solid rgba(120, 136, 164, 0.18);
+  padding-top: 10px;
+}
+
+.answer-support summary {
+  width: fit-content;
+  cursor: pointer;
+  color: #9aa6b7;
   font-size: 13px;
-  font-weight: 950;
+  font-weight: 900;
 }
 
 .answer-page section {
-  margin-top: 20px;
+  margin-top: 12px;
 }
 
 .answer-page h2 {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin: 0 0 10px;
-  color: #f8fafc;
-  font-size: 20px;
+  gap: 10px;
+  margin: 0 0 6px;
+  color: #cbd5e1;
+  font-size: 14px;
 }
 
 .answer-page h2::after {
@@ -944,20 +928,20 @@ textarea:focus {
 
 .answer-page p {
   margin: 0;
-  font-size: 17px;
+  font-size: 15px;
 }
 
 .answer-page ul {
   margin: 0;
   padding-left: 22px;
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .answer-pager {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 28px 22px;
+  gap: 12px;
+  padding: 0 28px 16px;
   color: #9aa6b7;
   font-weight: 950;
 }
