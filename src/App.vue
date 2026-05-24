@@ -185,7 +185,7 @@ const asrIdleTimeoutMs = 30000
 const asrIdleCheckIntervalMs = 1000
 const activeMicLevelThreshold = 16
 const speechCommitPauseMs = 1200
-const transcriptPageSize = 50
+const transcriptPageSize = 5
 const authEndpoints = {
   login: '/api/auth/login',
   sendLoginCode: '/api/auth/email-code/send',
@@ -751,6 +751,11 @@ function normalizeTranscriptSegmentPage(data: unknown): TranscriptSegmentPage {
   }
 }
 
+function getLatestTranscriptPage(pageInfo?: TranscriptSegmentPageInfo | null) {
+  if (!pageInfo?.totalElements) return null
+  return Math.ceil(pageInfo.totalElements / transcriptPageSize)
+}
+
 function upsertSessionListItem(session: InterviewSessionSummary) {
   const index = interviewSessions.value.findIndex((item) => item.id === session.id)
   if (index >= 0) {
@@ -919,7 +924,7 @@ function applyTranscriptPage(pageData: TranscriptSegmentPage, mode: 'replace' | 
     interviewLines.value = [...uniqueLines, ...interviewLines.value]
   } else {
     interviewLines.value = uniqueLines
-    selectedLineId.value = uniqueLines.find((line) => isQuestionLike(line.text))?.id ?? uniqueLines.at(-1)?.id ?? null
+    selectedLineId.value = uniqueLines.at(-1)?.id ?? null
   }
 
   transcriptCurrentPage.value = pageData.page
@@ -995,10 +1000,17 @@ function applyInterviewDetail(detail: InterviewSessionDetail) {
   resetInterviewWorkspace()
   activeInterviewSession.value = detail
   interviewSessionId.value = String(detail.id)
-  transcriptPageInfo.value = detail.transcriptSegmentPageInfo ?? null
+  const latestPage = getLatestTranscriptPage(detail.transcriptSegmentPageInfo)
+  transcriptPageInfo.value = detail.transcriptSegmentPageInfo
+    ? {
+      ...detail.transcriptSegmentPageInfo,
+      defaultPageSize: transcriptPageSize,
+      latestPage,
+    }
+    : null
   const lines = segmentsToInterviewLines(detail.transcriptSegments ?? [])
   interviewLines.value = lines
-  selectedLineId.value = lines.find((line) => isQuestionLike(line.text))?.id ?? lines.at(-1)?.id ?? null
+  selectedLineId.value = lines.at(-1)?.id ?? null
   syncInterviewTextFromLines(false)
 }
 
@@ -1027,7 +1039,7 @@ async function loadInterviewDetail(sessionId: string | number, options: { pushRo
     activeTab.value = 'interview'
     isSidebarOpen.value = false
     if (options.pushRoute) pushInterviewRoute(detail.id)
-    const latestPage = detail.transcriptSegmentPageInfo?.latestPage ?? null
+    const latestPage = getLatestTranscriptPage(detail.transcriptSegmentPageInfo)
     if (latestPage) {
       await loadTranscriptPage(latestPage, 'replace')
     } else {
