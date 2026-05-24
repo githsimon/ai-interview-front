@@ -93,6 +93,9 @@ const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
 const asrStopGraceMs = 3000
+const asrIdleTimeoutMs = 30000
+const asrIdleCheckIntervalMs = 1000
+const activeMicLevelThreshold = 16
 const speechCommitPauseMs = 1200
 const authEndpoints = {
   login: '/api/auth/login',
@@ -162,16 +165,16 @@ const editingLineId = ref<number | null>(null)
 const editingLineText = ref('')
 const micLevel = ref(0)
 const micMonitorState = ref<MicMonitorState>('idle')
-const micMonitorStartedAt = ref(0)
 const lastSpeechTextAt = ref(0)
-const micStatusTick = ref(0)
+const lastAsrTextAt = ref(0)
+const lastMicVoiceAt = ref(0)
 let micStream: MediaStream | null = null
 let audioContext: AudioContext | null = null
 let audioAnalyser: AnalyserNode | null = null
 let audioProcessor: ScriptProcessorNode | null = null
 let audioLevelFrame = 0
-let micStatusTimer = 0
 let asrStopTimer = 0
+let asrIdleTimer = 0
 let asrStartVersion = 0
 let asrConnectStartedAt = 0
 let asrSocket: WebSocket | null = null
@@ -206,38 +209,6 @@ const interviewModeTip = computed(() => (
     ? '手机靠近电脑麦克风 20-40cm，音量 60%-80%，扬声器朝向电脑并保持环境安静。'
     : 'AI会智能纠错并理解真实意图，识别小错无妨，放心点击快答'
 ))
-const micMonitorVisible = computed(() => interviewMode.value === 'mobile' || isListening.value)
-const micLevelWidth = computed(() => `${Math.max(isListening.value ? 5 : 3, Math.min(micLevel.value, 100))}%`)
-const micStatusTone = computed(() => {
-  if (micMonitorState.value === 'denied' || micMonitorState.value === 'unsupported') return 'error'
-  if (!isListening.value) return 'idle'
-  if (micMonitorState.value !== 'active') return 'idle'
-  if (micLevel.value < 6) return 'quiet'
-  if (micLevel.value < 16) return 'weak'
-  return 'active'
-})
-const micStatusText = computed(() => {
-  micStatusTick.value
-  if (!isListening.value) {
-    if (asrStatus.value === 'error') return asrError.value || '实时听写连接异常，请重新开始'
-    return interviewMode.value === 'mobile' ? '开始识别后会检测电脑麦克风是否收到手机外放声音' : '开始识别后会显示麦克风输入强度'
-  }
-  if (asrStatus.value === 'connecting') return '正在连接后端实时听写通道...'
-  if (asrStatus.value === 'authenticating') return '正在完成实时听写鉴权...'
-  if (micMonitorState.value === 'requesting') return '正在检查电脑麦克风输入...'
-  if (micMonitorState.value === 'unsupported') return '当前浏览器无法检测麦克风音量，请检查浏览器和系统输入设备'
-  if (micMonitorState.value === 'denied') return '麦克风未授权或被占用，请检查浏览器权限和系统输入设备'
-  if (micMonitorState.value !== 'active') return '麦克风输入检测未启动'
-
-  const elapsed = Date.now() - micMonitorStartedAt.value
-  const recentSpeech = lastSpeechTextAt.value && Date.now() - lastSpeechTextAt.value < 3000
-  if (recentSpeech) return '已收到后端实时听写文字，输入正常'
-  if (micLevel.value < 6 && elapsed > 8000) return '未检测到明显声音，请确认电脑麦克风选对、手机外放靠近麦克风'
-  if (micLevel.value < 16 && elapsed > 3000) return '声音偏小，请把手机靠近电脑麦克风或提高到 60%-80%'
-  if (micLevel.value >= 16) return '已检测到声音，正在等待后端实时听写结果'
-  return '正在检测麦克风声音...'
-})
-
 const activeTabMeta = computed(() => {
   switch (activeTab.value) {
     case 'resume':
@@ -569,6 +540,112 @@ function compactSpeechChunk(text: string) {
   return cleanSpeechChunk(text).replace(/\s+/g, '').replace(/[。！？!?；;，,、]+$/g, '')
 }
 
+function speechContentKey(text: string) {
+  return compactSpeechChunk(text)
+    .split('')
+    .filter((char) => !speechNoiseWords.includes(char))
+    .join('')
+}
+
+function normalizeSpeechDisplayText(text: string) {
+  const fragments = cleanSpeechChunk(text)
+    .split(/(?<=[。！？!?；;，,、])\s*/)
+    .map((fragment) => fragment.trim())
+    .filter(Boolean)
+
+  const seen = new Set<string>()
+  const output: string[] = []
+  for (const fragment of fragments) {
+    const key = speechContentKey(fragment)
+    if (!key) continue
+    if (seen.has(key)) continue
+    seen.add(key)
+    output.push(fragment)
+  }
+
+  return output.join(' ').trim()
+}
+
+function findSpeechOverlapLength(previous: string, next: string) {
+  const maxLength = Math.min(previous.length, next.length)
+  for (let length = maxLength; length >= 4; length -= 1) {
+    if (previous.slice(-length) === next.slice(0, length)) return length
+  }
+  return 0
+}
+
+function longestCommonSubstringLength(previous: string, next: string) {
+  if (!previous || !next) return 0
+  const row = new Array(next.length + 1).fill(0)
+  let best = 0
+  for (let i = 1; i <= previous.length; i += 1) {
+    let prevCell = 0
+    for (let j = 1; j <= next.length; j += 1) {
+      const current = row[j]
+      if (previous[i - 1] === next[j - 1]) {
+        row[j] = prevCell + 1
+        best = Math.max(best, row[j])
+      } else {
+        row[j] = 0
+      }
+      prevCell = current
+    }
+  }
+  return best
+}
+
+function speechSimilarityScore(previousText: string, nextText: string) {
+  const previousKey = speechContentKey(previousText)
+  const nextKey = speechContentKey(nextText)
+  if (!previousKey || !nextKey) return 0
+  const commonLength = longestCommonSubstringLength(previousKey, nextKey)
+  return commonLength / Math.max(1, Math.min(previousKey.length, nextKey.length))
+}
+
+function mergeSpeechTexts(previousText: string, nextText: string) {
+  const previousKey = speechContentKey(previousText)
+  const nextKey = speechContentKey(nextText)
+  if (!previousKey) return nextText
+  if (!nextKey) return previousText
+  if (previousKey === nextKey) return previousText
+  if (previousKey.includes(nextKey)) return previousText
+  if (nextKey.includes(previousKey)) return nextText
+
+  const overlapLength = findSpeechOverlapLength(previousKey, nextKey)
+  if (overlapLength >= Math.min(12, Math.floor(Math.min(previousKey.length, nextKey.length) * 0.6))) {
+    return `${previousText}${nextText.slice(findCompactPrefixEndIndex(nextText, nextKey.slice(0, overlapLength)))}`
+  }
+
+  return ''
+}
+
+function upsertSpeechText(text: string) {
+  const normalizedText = normalizeSpeechDisplayText(text)
+  if (!normalizedText) return
+  const lastSpeechLine = [...interviewLines.value].reverse().find((line) => line.source === 'speech')
+  if (!lastSpeechLine) {
+    addInterviewText(normalizedText, 'speech')
+    return
+  }
+
+  const mergedText = mergeSpeechTexts(lastSpeechLine.text, normalizedText)
+  if (!mergedText) {
+    const similarity = speechSimilarityScore(lastSpeechLine.text, normalizedText)
+    if (similarity >= 0.55) {
+      lastSpeechLine.text = normalizeLineText(normalizedText)
+      lastSpeechLine.createdAt = formatTime()
+      selectedLineId.value = lastSpeechLine.id
+      return
+    }
+    addInterviewText(normalizedText, 'speech')
+    return
+  }
+
+  lastSpeechLine.text = normalizeLineText(mergedText)
+  lastSpeechLine.createdAt = formatTime()
+  selectedLineId.value = lastSpeechLine.id
+}
+
 function getAsrFinalDelta(text: string) {
   const compactText = compactSpeechChunk(text)
   if (!compactText) return ''
@@ -623,7 +700,7 @@ function flushSpeechFinalBuffer() {
 
   speechInterimText.value = ''
   speechPendingLabel.value = '正在识别'
-  addInterviewText(bufferedText, 'speech')
+  upsertSpeechText(bufferedText)
   syncInterviewTextFromLines(false)
   lastSpeechTextAt.value = Date.now()
 }
@@ -713,6 +790,9 @@ function updateMicLevel() {
   }
   const rms = Math.sqrt(sum / samples.length)
   micLevel.value = Math.min(100, Math.round(rms * 5.8))
+  if (isListening.value && asrStatus.value === 'live' && micLevel.value >= activeMicLevelThreshold) {
+    lastMicVoiceAt.value = Date.now()
+  }
   audioLevelFrame = window.requestAnimationFrame(updateMicLevel)
 }
 
@@ -790,6 +870,43 @@ function sendAsrCommand(message: AsrClientMessage, socket = asrSocket) {
   return true
 }
 
+function clearAsrIdleTimer() {
+  window.clearInterval(asrIdleTimer)
+  asrIdleTimer = 0
+}
+
+function markAsrTextActivity() {
+  lastAsrTextAt.value = Date.now()
+}
+
+function resetAsrIdleActivity() {
+  const now = Date.now()
+  lastAsrTextAt.value = now
+  lastMicVoiceAt.value = now
+}
+
+function checkAsrIdleTimeout() {
+  if (!isListening.value || asrStatus.value !== 'live') return
+  const now = Date.now()
+  const hasRecentAsrText = now - lastAsrTextAt.value < asrIdleTimeoutMs
+  const hasRecentMicVoice = now - lastMicVoiceAt.value < asrIdleTimeoutMs
+  if (hasRecentAsrText || hasRecentMicVoice) return
+
+  logAsrEvent('idle_timeout_stop', {
+    idleMs: asrIdleTimeoutMs,
+    lastAsrTextAt: lastAsrTextAt.value,
+    lastMicVoiceAt: lastMicVoiceAt.value,
+  }, 'warn')
+  stopAsrStream(true)
+  showToast('长时间未检测到语音输入，已自动暂停识别')
+}
+
+function startAsrIdleTimer() {
+  clearAsrIdleTimer()
+  resetAsrIdleActivity()
+  asrIdleTimer = window.setInterval(checkAsrIdleTimeout, asrIdleCheckIntervalMs)
+}
+
 function floatToPcm16(samples: Float32Array) {
   const output = new Int16Array(samples.length)
   for (let index = 0; index < samples.length; index += 1) {
@@ -864,6 +981,7 @@ function closeAsrSocket(socket = asrSocket) {
 function applyAsrPartial(text: string) {
   const cleaned = cleanSpeechChunk(text)
   if (!cleaned) return
+  markAsrTextActivity()
   if (!speechFinalBuffer.value) {
     speechInterimText.value = cleaned
     speechPendingLabel.value = '实时听写'
@@ -875,6 +993,7 @@ function applyAsrPartial(text: string) {
 function applyAsrFinal(text: string) {
   const cleaned = cleanSpeechChunk(text)
   if (!cleaned || isNoiseChunk(cleaned)) return
+  markAsrTextActivity()
   const delta = cleanSpeechChunk(getAsrFinalDelta(cleaned))
   lastAsrFinalCompact = compactSpeechChunk(cleaned)
   if (!delta || isNoiseChunk(delta)) {
@@ -932,14 +1051,9 @@ async function startMicMonitor() {
     audioProcessor.connect(audioContext.destination)
 
     micLevel.value = 0
-    micMonitorStartedAt.value = Date.now()
     micMonitorState.value = 'active'
     window.cancelAnimationFrame(audioLevelFrame)
     audioLevelFrame = window.requestAnimationFrame(updateMicLevel)
-    window.clearInterval(micStatusTimer)
-    micStatusTimer = window.setInterval(() => {
-      micStatusTick.value += 1
-    }, 1000)
     return true
   } catch {
     stopMicMonitor()
@@ -951,8 +1065,6 @@ async function startMicMonitor() {
 function stopMicMonitor() {
   window.cancelAnimationFrame(audioLevelFrame)
   audioLevelFrame = 0
-  window.clearInterval(micStatusTimer)
-  micStatusTimer = 0
   if (audioProcessor) {
     audioProcessor.onaudioprocess = null
     audioProcessor.disconnect()
@@ -965,7 +1077,6 @@ function stopMicMonitor() {
   audioAnalyser = null
   micLevel.value = 0
   micMonitorState.value = 'idle'
-  micMonitorStartedAt.value = 0
 }
 
 async function startAsrSocket(token: string) {
@@ -1079,6 +1190,7 @@ async function toggleListening() {
     const monitorReady = await startMicMonitor()
     if (!monitorReady) throw new Error('麦克风检测未启动，请检查浏览器权限和系统输入设备')
     isListening.value = true
+    startAsrIdleTimer()
     showToast(interviewMode.value === 'mobile' ? '正在流式识别手机外放声音' : '正在流式识别麦克风声音')
   } catch (error) {
     stopAsrStream(false)
@@ -1093,6 +1205,7 @@ async function toggleListening() {
 function stopAsrStream(sendStop: boolean) {
   asrStartVersion += 1
   flushSpeechFinalBuffer()
+  clearAsrIdleTimer()
   window.clearTimeout(asrStopTimer)
   asrStopTimer = 0
 
@@ -1546,17 +1659,6 @@ onUnmounted(() => {
 
           <div class="interview-grid">
             <section ref="transcriptPanelRef" class="transcript-panel">
-              <div v-if="micMonitorVisible" :class="['mic-monitor', `tone-${micStatusTone}`]">
-                <div class="mic-monitor-head">
-                  <strong>实时听写</strong>
-                  <span>{{ asrStatus === 'live' ? '已连接' : micLevel + '%' }}</span>
-                </div>
-                <div class="mic-meter" aria-hidden="true">
-                  <span :style="{ width: micLevelWidth }"></span>
-                </div>
-                <p>{{ micStatusText }}</p>
-              </div>
-
               <div v-if="interviewLines.length === 0 && !speechInterimText" class="transcript-empty">
                 <strong>暂无面试问题</strong>
                 <p>点击开始识别，或在底部手动输入面试官问题。</p>
