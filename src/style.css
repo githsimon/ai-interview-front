@@ -646,6 +646,30 @@ textarea:focus {
   padding: 16px;
 }
 
+.transcript-history-loader,
+.transcript-history-end {
+  display: flex;
+  justify-content: center;
+  color: #778399;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.transcript-history-loader button {
+  min-height: 34px;
+  border: 1px solid rgba(120, 136, 164, 0.26);
+  border-radius: 8px;
+  padding: 0 14px;
+  color: #c6d0df;
+  background: rgba(11, 16, 28, 0.76);
+  font-weight: 950;
+}
+
+.transcript-history-loader button:disabled {
+  cursor: not-allowed;
+  opacity: 0.68;
+}
+
 .transcript-line {
   border: 1px solid rgba(147, 123, 54, 0.52);
   border-radius: 14px;
@@ -959,10 +983,6 @@ textarea:focus {
   max-height: 120px;
   resize: none;
   border-radius: 10px;
-}
-
-.mobile-listen-button {
-  display: none;
 }
 
 .interview-modal-backdrop {
@@ -1955,13 +1975,24 @@ textarea:focus {
   }
 
   .interview-topbar {
+    align-items: flex-start;
+    gap: 10px;
     height: auto;
     min-height: 66px;
     padding: 12px 14px;
   }
 
-  .room-actions .listen-button {
-    display: none;
+  .room-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .room-actions .ghost-button,
+  .room-actions .primary-button {
+    min-height: 36px;
+    padding: 0 12px;
+    white-space: nowrap;
   }
 
   .interview-notice-grid,
@@ -2016,10 +2047,6 @@ textarea:focus {
     flex: 1;
     min-width: 0;
     padding: 0 10px;
-  }
-
-  .mobile-listen-button {
-    display: inline-flex;
   }
 
   .shortcut-button {

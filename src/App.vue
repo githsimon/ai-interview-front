@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 type UploadKind = 'resume' | 'questionBank'
-type SessionState = 'draft' | 'running' | 'ended'
+type SessionState = 'draft' | 'running'
 type WorkspaceTab = 'resume' | 'knowledge' | 'session' | 'interview'
 type InterviewMode = 'mobile' | 'desktop'
 type QuickAnswerSource = 'shortcut' | 'sentence' | 'button'
@@ -141,10 +141,28 @@ interface InterviewTranscriptSegment {
   updatedAt?: string | null
 }
 
+interface TranscriptSegmentPageInfo {
+  totalElements: number
+  totalPages: number
+  defaultPageSize: number
+  latestPage: number | null
+}
+
+interface TranscriptSegmentPage {
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+  hasPrevious: boolean
+  hasNext: boolean
+  items: InterviewTranscriptSegment[]
+}
+
 interface InterviewSessionDetail extends InterviewSessionSummary {
   jobDescription?: string | null
   transcriptText?: string | null
   transcriptSegments?: InterviewTranscriptSegment[]
+  transcriptSegmentPageInfo?: TranscriptSegmentPageInfo
 }
 
 declare global {
@@ -158,6 +176,7 @@ const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么
 const speechNoiseWords = ['嗯', '啊', '呃', '额', '喂', '哦', '噢', '哎', '唉', '诶', '哈']
 const authStorageKey = 'miaoshangan_user_email'
 const authTokenStorageKey = 'miaoshangan_auth_token'
+const interviewSetupStorageKey = 'miaoshangan_seen_interview_setup_ids'
 const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
@@ -166,6 +185,7 @@ const asrIdleTimeoutMs = 30000
 const asrIdleCheckIntervalMs = 1000
 const activeMicLevelThreshold = 16
 const speechCommitPauseMs = 1200
+const transcriptPageSize = 50
 const authEndpoints = {
   login: '/api/auth/login',
   sendLoginCode: '/api/auth/email-code/send',
@@ -175,6 +195,9 @@ const interviewEndpoints = {
   list: '/api/interview-sessions',
   create: '/api/interview-sessions',
   detail: (sessionId: string | number) => `/api/interview-sessions/${encodeURIComponent(String(sessionId))}`,
+  transcriptSegments: (sessionId: string | number, page: number, size: number) => (
+    `/api/interview-sessions/${encodeURIComponent(String(sessionId))}/transcript-segments?page=${page}&size=${size}`
+  ),
   answer: (sessionId: string) => `/api/interview-sessions/${encodeURIComponent(sessionId)}/answer`,
 }
 
@@ -227,9 +250,16 @@ const activeAnswerIndex = ref(-1)
 const interviewLines = ref<InterviewLine[]>([])
 const selectedLineId = ref<number | null>(null)
 const interviewSessionId = ref('')
+const transcriptPageInfo = ref<TranscriptSegmentPageInfo | null>(null)
+const transcriptCurrentPage = ref<number | null>(null)
+const loadedTranscriptPages = ref<Set<number>>(new Set())
+const isTranscriptPageLoading = ref(false)
+const isTranscriptLoadingPrevious = ref(false)
+const transcriptError = ref('')
+const preserveTranscriptScroll = ref(false)
 const interviewMode = ref<InterviewMode>('desktop')
 const showInterviewSetup = ref(false)
-const hasSeenInterviewSetup = ref(false)
+const seenInterviewSetupIds = ref<Set<string>>(new Set())
 const speechPermissionState = ref<SpeechPermissionState>('idle')
 const isListening = ref(false)
 const speechInterimText = ref('')
@@ -263,9 +293,9 @@ let asrConnectStartedAt = 0
 let asrSocket: WebSocket | null = null
 const lastAsrFinalCompactBySpeaker = new Map<string, string>()
 let speechCommitTimer = 0
+let transcriptLoadVersion = 0
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
-const isRunning = computed(() => sessionState.value === 'running')
 const isInterviewPage = computed(() => activeTab.value === 'interview')
 const isMobileViewport = computed(() => viewportWidth.value <= 760)
 const selectedLine = computed(() => interviewLines.value.find((line) => line.id === selectedLineId.value) ?? null)
@@ -275,7 +305,6 @@ const currentInterviewSubtitle = computed(() => {
   const parts = [
     activeInterviewSession.value?.jobTitle || sessionForm.role,
     getLanguageLabel(activeInterviewSession.value?.language || 'zh-CN'),
-    getSessionStatusLabel(activeInterviewSession.value?.status || (sessionState.value === 'ended' ? 'completed' : 'created')),
   ].filter(Boolean)
   return parts.join(' · ')
 })
@@ -287,9 +316,10 @@ const currentAnswerPage = computed(() => {
   if (activeAnswerIndex.value < 0) return null
   return answerPages.value[activeAnswerIndex.value] ?? null
 })
+const hasPreviousTranscriptPage = computed(() => Boolean(transcriptCurrentPage.value && transcriptCurrentPage.value > 1))
+const isTranscriptInitialLoading = computed(() => isTranscriptPageLoading.value && interviewLines.value.length === 0)
 const quickAnswerLabel = computed(() => (isMobileViewport.value ? '快答' : '快答 Ctrl + Enter'))
 const interviewAudioStatus = computed(() => {
-  if (sessionState.value === 'ended') return '已结束'
   if (asrStatus.value === 'connecting' || asrStatus.value === 'authenticating') return '正在连接实时听写'
   if (asrStatus.value === 'ready') return '听写通道已就绪'
   if (isListening.value) {
@@ -453,7 +483,27 @@ function getAuthToken() {
   }
 }
 
+function restoreSeenInterviewSetupIds() {
+  try {
+    const savedIds = JSON.parse(window.localStorage.getItem(interviewSetupStorageKey) || '[]')
+    if (Array.isArray(savedIds)) {
+      seenInterviewSetupIds.value = new Set(savedIds.map(String))
+    }
+  } catch {
+    seenInterviewSetupIds.value = new Set()
+  }
+}
+
+function persistSeenInterviewSetupIds() {
+  try {
+    window.localStorage.setItem(interviewSetupStorageKey, JSON.stringify([...seenInterviewSetupIds.value]))
+  } catch {
+    // 浏览器禁用本地存储时，仍保留当前会话内的设置弹窗状态。
+  }
+}
+
 function restoreLogin() {
+  restoreSeenInterviewSetupIds()
   let storedEmail = ''
   try {
     storedEmail = window.localStorage.getItem(authStorageKey) ?? ''
@@ -653,6 +703,26 @@ function normalizeSessionSummary(data: unknown): InterviewSessionSummary | null 
   }
 }
 
+function normalizePositiveInteger(value: unknown, fallback = 0) {
+  const numberValue = Number(value)
+  if (!Number.isFinite(numberValue) || numberValue < 0) return fallback
+  return Math.floor(numberValue)
+}
+
+function normalizeTranscriptPageInfo(data: unknown): TranscriptSegmentPageInfo | undefined {
+  if (!data || typeof data !== 'object') return undefined
+  const pageInfo = data as Partial<TranscriptSegmentPageInfo>
+  const latestPage = pageInfo.latestPage === null || pageInfo.latestPage === undefined
+    ? null
+    : normalizePositiveInteger(pageInfo.latestPage, 0)
+  return {
+    totalElements: normalizePositiveInteger(pageInfo.totalElements),
+    totalPages: normalizePositiveInteger(pageInfo.totalPages),
+    defaultPageSize: normalizePositiveInteger(pageInfo.defaultPageSize, transcriptPageSize) || transcriptPageSize,
+    latestPage: latestPage && latestPage > 0 ? latestPage : null,
+  }
+}
+
 function normalizeSessionDetail(data: unknown): InterviewSessionDetail | null {
   const summary = normalizeSessionSummary(data)
   if (!summary || !data || typeof data !== 'object') return null
@@ -662,6 +732,22 @@ function normalizeSessionDetail(data: unknown): InterviewSessionDetail | null {
     jobDescription: detail.jobDescription ?? '',
     transcriptText: detail.transcriptText ?? '',
     transcriptSegments: Array.isArray(detail.transcriptSegments) ? detail.transcriptSegments : [],
+    transcriptSegmentPageInfo: normalizeTranscriptPageInfo(detail.transcriptSegmentPageInfo),
+  }
+}
+
+function normalizeTranscriptSegmentPage(data: unknown): TranscriptSegmentPage {
+  const pageData = data && typeof data === 'object' ? data as Partial<TranscriptSegmentPage> : {}
+  const page = normalizePositiveInteger(pageData.page, 1) || 1
+  const size = normalizePositiveInteger(pageData.size, transcriptPageSize) || transcriptPageSize
+  return {
+    page,
+    size,
+    totalElements: normalizePositiveInteger(pageData.totalElements),
+    totalPages: normalizePositiveInteger(pageData.totalPages),
+    hasPrevious: Boolean(pageData.hasPrevious),
+    hasNext: Boolean(pageData.hasNext),
+    items: Array.isArray(pageData.items) ? pageData.items : [],
   }
 }
 
@@ -678,14 +764,6 @@ function syncSessionFormFromDetail(session: InterviewSessionDetail | InterviewSe
   sessionForm.title = session.title
   sessionForm.role = session.jobTitle
   sessionForm.jobDescription = 'jobDescription' in session ? session.jobDescription || '' : sessionForm.jobDescription
-}
-
-function setSessionStateFromStatus(status: InterviewSessionStatus) {
-  if (status === 'completed') {
-    sessionState.value = 'ended'
-    return
-  }
-  sessionState.value = 'running'
 }
 
 async function loadInterviewSessions() {
@@ -770,11 +848,18 @@ function resetInterviewWorkspace() {
   answerPages.value = []
   activeAnswerIndex.value = -1
   showInterviewSetup.value = false
-  hasSeenInterviewSetup.value = false
   clearSpeechPendingPreview()
   resetAsrSegmentState()
   asrStatus.value = 'idle'
   asrError.value = ''
+  transcriptPageInfo.value = null
+  transcriptCurrentPage.value = null
+  loadedTranscriptPages.value = new Set()
+  isTranscriptPageLoading.value = false
+  isTranscriptLoadingPrevious.value = false
+  transcriptError.value = ''
+  preserveTranscriptScroll.value = false
+  transcriptLoadVersion += 1
 }
 
 function transcriptSegmentToLine(segment: InterviewTranscriptSegment, index: number): InterviewLine | null {
@@ -787,8 +872,9 @@ function transcriptSegmentToLine(segment: InterviewTranscriptSegment, index: num
   const segmentId = segment.segmentId !== undefined && segment.segmentId !== null
     ? String(segment.segmentId)
     : `saved-${segment.id ?? index}`
+  const lineId = segment.id ?? (segment.segmentIndex !== undefined ? -(segment.segmentIndex + 1) : Date.now() + index)
   return {
-    id: segment.id ?? Date.now() + index,
+    id: lineId,
     text,
     source: 'speech',
     createdAt: formatSessionDate(segment.updatedAt || segment.createdAt),
@@ -807,18 +893,110 @@ function transcriptSegmentToLine(segment: InterviewTranscriptSegment, index: num
   }
 }
 
+function segmentsToInterviewLines(segments: InterviewTranscriptSegment[]) {
+  return [...segments]
+    .sort((left, right) => (left.segmentIndex ?? 0) - (right.segmentIndex ?? 0))
+    .map(transcriptSegmentToLine)
+    .filter((line): line is InterviewLine => Boolean(line))
+}
+
+async function scrollTranscriptToLatest(behavior: ScrollBehavior = 'smooth') {
+  await nextTick()
+  const panel = transcriptPanelRef.value
+  if (!panel) return
+  panel.scrollTo({
+    top: panel.scrollHeight,
+    behavior,
+  })
+}
+
+function applyTranscriptPage(pageData: TranscriptSegmentPage, mode: 'replace' | 'prepend') {
+  const lines = segmentsToInterviewLines(pageData.items)
+  const existingIds = new Set(interviewLines.value.map((line) => line.id))
+  const uniqueLines = lines.filter((line) => !existingIds.has(line.id))
+
+  if (mode === 'prepend') {
+    interviewLines.value = [...uniqueLines, ...interviewLines.value]
+  } else {
+    interviewLines.value = uniqueLines
+    selectedLineId.value = uniqueLines.find((line) => isQuestionLike(line.text))?.id ?? uniqueLines.at(-1)?.id ?? null
+  }
+
+  transcriptCurrentPage.value = pageData.page
+  loadedTranscriptPages.value = new Set(loadedTranscriptPages.value).add(pageData.page)
+  transcriptPageInfo.value = {
+    totalElements: pageData.totalElements,
+    totalPages: pageData.totalPages,
+    defaultPageSize: pageData.size,
+    latestPage: pageData.totalPages > 0 ? pageData.totalPages : null,
+  }
+  syncInterviewTextFromLines(false)
+}
+
+async function loadTranscriptPage(page: number, mode: 'replace' | 'prepend' = 'replace') {
+  if (!interviewSessionId.value || page < 1 || isTranscriptPageLoading.value) return
+  if (loadedTranscriptPages.value.has(page)) return
+
+  const version = transcriptLoadVersion
+  const panel = transcriptPanelRef.value
+  const previousScrollHeight = panel?.scrollHeight ?? 0
+  const previousScrollTop = panel?.scrollTop ?? 0
+  isTranscriptPageLoading.value = true
+  isTranscriptLoadingPrevious.value = mode === 'prepend'
+  transcriptError.value = ''
+  preserveTranscriptScroll.value = mode === 'prepend'
+
+  try {
+    const response = await requestApi<unknown>(
+      interviewEndpoints.transcriptSegments(interviewSessionId.value, page, transcriptPageSize),
+      { method: 'GET', auth: true },
+    )
+    if (version !== transcriptLoadVersion) return
+    applyTranscriptPage(normalizeTranscriptSegmentPage(getApiData(response)), mode)
+    if (mode === 'prepend') {
+      await nextTick()
+      const nextPanel = transcriptPanelRef.value
+      if (nextPanel) {
+        nextPanel.scrollTop = nextPanel.scrollHeight - previousScrollHeight + previousScrollTop
+      }
+    } else {
+      void scrollTranscriptToLatest('auto')
+    }
+  } catch (error) {
+    if (version !== transcriptLoadVersion) return
+    transcriptError.value = error instanceof Error ? error.message : '历史对话加载失败，请稍后再试'
+    showToast(transcriptError.value)
+  } finally {
+    if (version === transcriptLoadVersion) {
+      isTranscriptPageLoading.value = false
+      isTranscriptLoadingPrevious.value = false
+      preserveTranscriptScroll.value = false
+    }
+  }
+}
+
+async function loadPreviousTranscriptPage() {
+  const previousPage = (transcriptCurrentPage.value ?? 1) - 1
+  if (previousPage < 1) return
+  await loadTranscriptPage(previousPage, 'prepend')
+}
+
+function handleTranscriptScroll() {
+  const panel = transcriptPanelRef.value
+  if (!panel || !hasPreviousTranscriptPage.value || isTranscriptPageLoading.value) return
+  if (panel.scrollTop <= 80) void loadPreviousTranscriptPage()
+}
+
 function applyInterviewDetail(detail: InterviewSessionDetail) {
   activeInterviewSession.value = detail
   interviewSessionId.value = String(detail.id)
   syncSessionFormFromDetail(detail)
-  setSessionStateFromStatus(detail.status)
+  sessionState.value = 'running'
   resetInterviewWorkspace()
   activeInterviewSession.value = detail
   interviewSessionId.value = String(detail.id)
-  const lines = [...(detail.transcriptSegments ?? [])]
-    .sort((left, right) => (left.segmentIndex ?? 0) - (right.segmentIndex ?? 0))
-    .map(transcriptSegmentToLine)
-    .filter((line): line is InterviewLine => Boolean(line))
+  transcriptPageInfo.value = detail.transcriptSegmentPageInfo ?? null
+  const lines = segmentsToInterviewLines(detail.transcriptSegments ?? [])
   interviewLines.value = lines
   selectedLineId.value = lines.find((line) => isQuestionLike(line.text))?.id ?? lines.at(-1)?.id ?? null
   syncInterviewTextFromLines(false)
@@ -849,6 +1027,12 @@ async function loadInterviewDetail(sessionId: string | number, options: { pushRo
     activeTab.value = 'interview'
     isSidebarOpen.value = false
     if (options.pushRoute) pushInterviewRoute(detail.id)
+    const latestPage = detail.transcriptSegmentPageInfo?.latestPage ?? null
+    if (latestPage) {
+      await loadTranscriptPage(latestPage, 'replace')
+    } else {
+      void scrollTranscriptToLatest('auto')
+    }
     maybeShowInterviewSetup()
   } catch (error) {
     showToast(error instanceof Error ? error.message : '面试详情加载失败，请稍后再试')
@@ -1287,16 +1471,6 @@ function addInterviewText(text: string, source: InterviewLine['source'], speaker
   selectedLineId.value = lastQuestion?.id ?? interviewLines.value.at(-1)?.id ?? null
 }
 
-async function scrollTranscriptToLatest() {
-  await nextTick()
-  const panel = transcriptPanelRef.value
-  if (!panel) return
-  panel.scrollTo({
-    top: panel.scrollHeight,
-    behavior: 'smooth',
-  })
-}
-
 function enterInterviewPage() {
   if (!isLoggedIn.value) {
     showToast('请先完成邮箱登录')
@@ -1317,11 +1491,12 @@ function enterInterviewPage() {
 }
 
 function maybeShowInterviewSetup() {
-  if (!hasSeenInterviewSetup.value) {
-    interviewMode.value = isMobileViewport.value ? 'mobile' : 'desktop'
-    showInterviewSetup.value = true
-    hasSeenInterviewSetup.value = true
-  }
+  const sessionId = interviewSessionId.value
+  if (!sessionId || seenInterviewSetupIds.value.has(sessionId)) return
+  interviewMode.value = isMobileViewport.value ? 'mobile' : 'desktop'
+  showInterviewSetup.value = true
+  seenInterviewSetupIds.value = new Set(seenInterviewSetupIds.value).add(sessionId)
+  persistSeenInterviewSetupIds()
 }
 
 function closeInterviewSetup() {
@@ -1510,10 +1685,6 @@ function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
       return
     case 'READY':
       asrStatus.value = 'live'
-      if (activeInterviewSession.value) {
-        activeInterviewSession.value.status = 'in_progress'
-        upsertSessionListItem(activeInterviewSession.value)
-      }
       return
     case 'PARTIAL':
       if (protocolSegments.length) {
@@ -1770,7 +1941,6 @@ async function toggleListening() {
     stopAsrStream(true)
     return
   }
-  if (sessionState.value === 'ended') return
   if (!interviewSessionId.value) {
     showToast('请先选择或新建一场面试')
     return
@@ -1946,8 +2116,8 @@ function pushAnswerPage(page: AnswerPage) {
 }
 
 async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
-  if (!isRunning.value) {
-    showToast(sessionState.value === 'ended' ? '面试已结束，不能继续生成回答' : '请先创建我的面试')
+  if (!interviewSessionId.value) {
+    showToast('请先选择或新建一场面试')
     return
   }
   if (!line) {
@@ -2038,6 +2208,7 @@ function handlePopState() {
 
 watch([interviewLines, speechInterimText, isInterviewPage], () => {
   if (!isInterviewPage.value) return
+  if (preserveTranscriptScroll.value || isTranscriptLoadingPrevious.value) return
   void scrollTranscriptToLatest()
 }, { deep: true, flush: 'post' })
 
@@ -2271,14 +2442,14 @@ onUnmounted(() => {
             <button class="room-back" type="button" aria-label="返回我的面试" @click="openTab('session')">‹</button>
             <div class="room-title">
               <strong>{{ currentInterviewTitle }}</strong>
-              <span>{{ currentInterviewSubtitle }} · {{ interviewAudioStatus }}</span>
+              <span>{{ currentInterviewSubtitle ? `${currentInterviewSubtitle} · ${interviewAudioStatus}` : interviewAudioStatus }}</span>
             </div>
             <div class="room-actions">
               <button class="ghost-button" type="button" :disabled="isInterviewDetailLoading || !interviewSessionId" @click="loadInterviewDetail(interviewSessionId)">
                 刷新
               </button>
               <button class="ghost-button" type="button" @click="showInterviewSetup = true">设置</button>
-              <button class="primary-button listen-button" type="button" :disabled="sessionState === 'ended' || isSpeechStarting" @click="toggleListening">
+              <button class="primary-button listen-button" type="button" :disabled="isSpeechStarting" @click="toggleListening">
                 {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
               </button>
             </div>
@@ -2294,13 +2465,26 @@ onUnmounted(() => {
           </div>
 
           <div class="interview-grid">
-            <section ref="transcriptPanelRef" class="transcript-panel">
+            <section ref="transcriptPanelRef" class="transcript-panel" @scroll.passive="handleTranscriptScroll">
               <div v-if="interviewLines.length === 0 && !speechInterimText" class="transcript-empty">
-                <strong>暂无面试问题</strong>
-                <p>点击开始识别，或在底部手动输入面试官问题。</p>
+                <strong>{{ isTranscriptInitialLoading ? '正在加载最近对话' : '暂无面试问题' }}</strong>
+                <p>{{ isTranscriptInitialLoading ? '稍等片刻，正在同步最后一页转写内容。' : '点击右上角开始识别，或在底部手动输入面试官问题。' }}</p>
               </div>
 
               <div v-else class="transcript-list">
+                <div v-if="hasPreviousTranscriptPage || isTranscriptLoadingPrevious" class="transcript-history-loader">
+                  <button
+                    type="button"
+                    :disabled="isTranscriptPageLoading"
+                    @click="loadPreviousTranscriptPage"
+                  >
+                    {{ isTranscriptLoadingPrevious ? '正在加载更早对话...' : '加载更早对话' }}
+                  </button>
+                </div>
+                <div v-else-if="loadedTranscriptPages.size > 0" class="transcript-history-end">
+                  已显示最早对话
+                </div>
+
                 <article
                   v-for="line in interviewLines"
                   :key="line.id"
@@ -2389,16 +2573,12 @@ onUnmounted(() => {
           <footer class="interview-bottom-bar">
             <textarea
               v-model="chatDraft"
-              :disabled="sessionState === 'ended'"
               placeholder="如果突发情况或回答文字问题，可以在这里手动输入，回车发送"
               @keydown.enter.exact.prevent="appendManualInterviewText"
             />
             <div class="bottom-actions">
               <button class="ghost-button" type="button" disabled>截图答题</button>
-              <button class="primary-button mobile-listen-button" type="button" :disabled="sessionState === 'ended' || isSpeechStarting" @click="toggleListening">
-                {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
-              </button>
-              <button :class="['shortcut-button', { pulse: shortcutPulse }]" type="button" :disabled="sessionState === 'ended'" @click="quickAnswer('button')">
+              <button :class="['shortcut-button', { pulse: shortcutPulse }]" type="button" @click="quickAnswer('button')">
                 {{ quickAnswerLabel }}
               </button>
             </div>
