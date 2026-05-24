@@ -1190,6 +1190,138 @@ textarea:focus {
   padding: 18px;
 }
 
+.session-list-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.session-list-head > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.session-list-head strong {
+  color: #111827;
+  font-size: 20px;
+}
+
+.session-list-head span {
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: #991b1b;
+  background: #fff1f2;
+  font-weight: 850;
+}
+
+.inline-error button {
+  border: 0;
+  padding: 0;
+  color: #b91c1c;
+  background: transparent;
+  font-weight: 950;
+}
+
+.session-loading {
+  min-height: 180px;
+}
+
+.session-empty-card {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.interview-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.interview-session-card {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  border: 1px solid #edf0f4;
+  border-radius: 8px;
+  padding: 16px;
+  background: #ffffff;
+  box-shadow: 0 12px 30px rgba(31, 41, 55, 0.06);
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.interview-session-card:hover,
+.interview-session-card:focus-visible {
+  border-color: #60a5fa;
+  box-shadow: 0 16px 36px rgba(37, 99, 235, 0.12);
+  outline: none;
+  transform: translateY(-1px);
+}
+
+.session-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.session-card-top small {
+  color: #6b7280;
+  font-weight: 850;
+}
+
+.interview-session-card h2 {
+  margin: 0;
+  color: #111827;
+  font-size: 19px;
+  line-height: 1.4;
+}
+
+.interview-session-card dl {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+}
+
+.interview-session-card dl div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.interview-session-card dt,
+.interview-session-card dd {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.interview-session-card dt {
+  color: #7a8493;
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.interview-session-card dd {
+  min-width: 0;
+  color: #374151;
+  font-weight: 900;
+  overflow-wrap: anywhere;
+}
+
 .session-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
@@ -1541,6 +1673,8 @@ textarea:focus {
 .shell[data-theme="gitee-night"] .nav-link.active,
 .shell[data-theme="gitee-night"] .hero-copy h1,
 .shell[data-theme="gitee-night"] .panel-title h2,
+.shell[data-theme="gitee-night"] .session-list-head strong,
+.shell[data-theme="gitee-night"] .interview-session-card h2,
 .shell[data-theme="gitee-night"] .setup-heading strong,
 .shell[data-theme="gitee-night"] .empty-card strong,
 .shell[data-theme="gitee-night"] .progress-card strong,
@@ -1577,6 +1711,7 @@ textarea:focus {
 
 .shell[data-theme="gitee-night"] .login-panel,
 .shell[data-theme="gitee-night"] .session-panel,
+.shell[data-theme="gitee-night"] .interview-session-card,
 .shell[data-theme="gitee-night"] .answer-panel,
 .shell[data-theme="gitee-night"] .progress-card,
 .shell[data-theme="gitee-night"] .setup-block,
@@ -1609,6 +1744,7 @@ textarea:focus {
 
 .shell[data-theme="gitee-night"] .user-chip,
 .shell[data-theme="gitee-night"] .file-row,
+.shell[data-theme="gitee-night"] .inline-error,
 .shell[data-theme="gitee-night"] .loading-box,
 .shell[data-theme="gitee-night"] .empty-answer,
 .shell[data-theme="gitee-night"] .script-box,
@@ -1650,6 +1786,25 @@ textarea:focus {
   color: var(--page-strong);
   background: rgba(33, 79, 130, 0.42);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+}
+
+.shell[data-theme="gitee-night"] .session-list-head span,
+.shell[data-theme="gitee-night"] .session-card-top small,
+.shell[data-theme="gitee-night"] .interview-session-card dt {
+  color: var(--page-muted);
+}
+
+.shell[data-theme="gitee-night"] .interview-session-card dd {
+  color: var(--page-text);
+}
+
+.shell[data-theme="gitee-night"] .inline-error {
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.32);
+}
+
+.shell[data-theme="gitee-night"] .inline-error button {
+  color: #fca5a5;
 }
 
 .shell[data-theme="gitee-night"] .primary-button {
@@ -1766,9 +1921,15 @@ textarea:focus {
 
   .app-frame,
   .setup-band,
+  .create-interview-form,
   .session-form,
   .conversation-grid {
     grid-template-columns: 1fr;
+  }
+
+  .session-list-head {
+    align-items: stretch;
+    flex-direction: column;
   }
 
   .session-main,
@@ -1973,6 +2134,53 @@ textarea:focus {
     flex-wrap: wrap;
     gap: 12px;
   }
+}
+
+.create-interview-modal {
+  width: min(680px, 100%);
+}
+
+.create-interview-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.create-interview-form .full-field,
+.language-preview {
+  grid-column: 1 / -1;
+}
+
+.create-interview-form textarea {
+  min-height: 112px;
+}
+
+.language-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid rgba(120, 136, 164, 0.22);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: rgba(19, 28, 46, 0.74);
+}
+
+.language-preview strong {
+  color: #f8fafc;
+}
+
+.language-preview span {
+  color: #6ee7b7;
+  font-weight: 950;
+}
+
+.interview-loading-strip {
+  padding: 8px 22px;
+  color: #dbeafe;
+  background: rgba(30, 64, 175, 0.36);
+  font-size: 13px;
+  font-weight: 900;
 }
 
 @media (max-width: 920px) {

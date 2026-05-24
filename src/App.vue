@@ -9,6 +9,7 @@ type QuickAnswerSource = 'shortcut' | 'sentence' | 'button'
 type SpeechPermissionState = 'idle' | 'requesting' | 'granted' | 'denied' | 'unsupported'
 type AsrStatus = 'idle' | 'connecting' | 'authenticating' | 'ready' | 'live' | 'stopping' | 'error' | 'closed'
 type MicMonitorState = 'idle' | 'requesting' | 'active' | 'denied' | 'unsupported'
+type InterviewSessionStatus = 'created' | 'in_progress' | 'completed' | string
 interface UploadedFile {
   name: string
   uploadedAt: string
@@ -72,6 +73,7 @@ interface AsrClientMessage {
   command: 'AUTH' | 'START' | 'STOP'
   token?: string
   requestId?: string
+  interviewSessionId?: number | string
 }
 
 interface AsrServerMessage {
@@ -113,6 +115,38 @@ interface AsrSegment {
   endTimeMs?: number | null
 }
 
+interface InterviewSessionSummary {
+  id: number
+  title: string
+  jobTitle: string
+  language: string
+  status: InterviewSessionStatus
+  startedAt?: string | null
+  completedAt?: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+
+interface InterviewTranscriptSegment {
+  id?: number
+  segmentId?: string | number
+  segmentIndex?: number
+  speakerId?: string | number | null
+  speakerLabel?: string | null
+  text?: string | null
+  definite?: boolean
+  startTimeMs?: number | null
+  endTimeMs?: number | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+
+interface InterviewSessionDetail extends InterviewSessionSummary {
+  jobDescription?: string | null
+  transcriptText?: string | null
+  transcriptSegments?: InterviewTranscriptSegment[]
+}
+
 declare global {
   interface Window {
     webkitAudioContext?: typeof AudioContext
@@ -138,6 +172,9 @@ const authEndpoints = {
 }
 
 const interviewEndpoints = {
+  list: '/api/interview-sessions',
+  create: '/api/interview-sessions',
+  detail: (sessionId: string | number) => `/api/interview-sessions/${encodeURIComponent(String(sessionId))}`,
   answer: (sessionId: string) => `/api/interview-sessions/${encodeURIComponent(sessionId)}/answer`,
 }
 
@@ -157,7 +194,8 @@ const loginForm = reactive({
 
 const sessionForm = reactive({
   title: '后端开发一面模拟',
-  role: '后端工程师',
+  role: 'Java工程师',
+  jobDescription: '负责 Spring Boot 后端服务开发',
 })
 
 const userEmail = ref('')
@@ -171,6 +209,14 @@ const isSidebarOpen = ref(false)
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
 const sessionState = ref<SessionState>('draft')
+const interviewSessions = ref<InterviewSessionSummary[]>([])
+const activeInterviewSession = ref<InterviewSessionDetail | null>(null)
+const isSessionsLoading = ref(false)
+const sessionsError = ref('')
+const isInterviewDetailLoading = ref(false)
+const showCreateInterviewModal = ref(false)
+const isCreatingInterview = ref(false)
+const createInterviewError = ref('')
 const chatDraft = ref('面试官：请介绍一下你最近做过的高并发项目？\n面试官：为什么你们当时选择消息队列削峰？')
 const chatLog = ref('')
 const questions = ref<Question[]>([])
@@ -180,7 +226,7 @@ const answerPages = ref<AnswerPage[]>([])
 const activeAnswerIndex = ref(-1)
 const interviewLines = ref<InterviewLine[]>([])
 const selectedLineId = ref<number | null>(null)
-const interviewSessionId = ref('local-session-id')
+const interviewSessionId = ref('')
 const interviewMode = ref<InterviewMode>('desktop')
 const showInterviewSetup = ref(false)
 const hasSeenInterviewSetup = ref(false)
@@ -224,6 +270,19 @@ const isInterviewPage = computed(() => activeTab.value === 'interview')
 const isMobileViewport = computed(() => viewportWidth.value <= 760)
 const selectedLine = computed(() => interviewLines.value.find((line) => line.id === selectedLineId.value) ?? null)
 const rawInterviewText = computed(() => interviewLines.value.map((line) => `${getLineSpeakerLabel(line)}：${line.text}`).join('\n'))
+const currentInterviewTitle = computed(() => activeInterviewSession.value?.title || sessionForm.title || '我的面试')
+const currentInterviewSubtitle = computed(() => {
+  const parts = [
+    activeInterviewSession.value?.jobTitle || sessionForm.role,
+    getLanguageLabel(activeInterviewSession.value?.language || 'zh-CN'),
+    getSessionStatusLabel(activeInterviewSession.value?.status || (sessionState.value === 'ended' ? 'completed' : 'created')),
+  ].filter(Boolean)
+  return parts.join(' · ')
+})
+const asrBusinessInterviewSessionId = computed(() => {
+  const numericId = Number(interviewSessionId.value)
+  return Number.isFinite(numericId) ? numericId : interviewSessionId.value
+})
 const currentAnswerPage = computed(() => {
   if (activeAnswerIndex.value < 0) return null
   return answerPages.value[activeAnswerIndex.value] ?? null
@@ -262,9 +321,9 @@ const activeTabMeta = computed(() => {
       }
     case 'session':
       return {
-        title: sessionState.value === 'running' ? '面试进行中' : '我的面试',
-        subtitle: sessionState.value === 'running' ? '进入面试页后可以语音识别、手动输入并快答。' : '创建一个会话后进入答题流。',
-        hint: sessionState.value === 'running' ? '正在面试' : '等待你开始第一场面试',
+        title: '我的面试',
+        subtitle: '先创建面试记录，再进入真正面试页连接实时听写。',
+        hint: isSessionsLoading.value ? '正在加载' : `${interviewSessions.value.length} 场面试`,
       }
     case 'interview':
       return {
@@ -285,7 +344,7 @@ const progressItems = computed(() => [
   { label: '邮箱登录', done: isLoggedIn.value },
   { label: '上传简历', done: Boolean(resume.value) },
   { label: '上传题库', done: Boolean(questionBank.value) },
-  { label: '创建面试', done: sessionState.value !== 'draft' },
+  { label: '创建面试', done: sessionState.value !== 'draft' || interviewSessions.value.length > 0 },
 ])
 
 function showToast(message: string) {
@@ -315,13 +374,31 @@ function isBusinessError(data: unknown) {
   return !['0', '200', 'success', 'SUCCESS'].includes(code)
 }
 
-async function requestJson<T>(url: string, body: Record<string, unknown>) {
+function getApiData<T>(data: unknown) {
+  if (data && typeof data === 'object' && 'data' in data) return (data as ApiPayload).data as T
+  return data as T
+}
+
+async function requestApi<T>(
+  url: string,
+  options: {
+    method?: 'GET' | 'POST'
+    body?: Record<string, unknown>
+    auth?: boolean
+  } = {},
+) {
+  const headers: Record<string, string> = {}
+  if (options.body) headers['Content-Type'] = 'application/json'
+  if (options.auth) {
+    const token = getAuthToken()
+    if (!token) throw new Error('登录态已失效，请重新登录后再试')
+    headers.Authorization = `Bearer ${token}`
+  }
+
   const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
+    method: options.method ?? (options.body ? 'POST' : 'GET'),
+    headers,
+    body: options.body ? JSON.stringify(options.body) : undefined,
   })
 
   let data: unknown = null
@@ -341,6 +418,10 @@ async function requestJson<T>(url: string, body: Record<string, unknown>) {
   }
 
   return data as T
+}
+
+async function requestJson<T>(url: string, body: Record<string, unknown>, auth = false) {
+  return requestApi<T>(url, { method: 'POST', body, auth })
 }
 
 function startCodeCountdown() {
@@ -386,8 +467,13 @@ function restoreLogin() {
 }
 
 function logout() {
+  stopAsrStream(false)
   userEmail.value = ''
   isSidebarOpen.value = false
+  activeTab.value = 'resume'
+  interviewSessions.value = []
+  activeInterviewSession.value = null
+  interviewSessionId.value = ''
   try {
     window.localStorage.removeItem(authStorageKey)
     window.localStorage.removeItem(authTokenStorageKey)
@@ -455,7 +541,13 @@ function openTab(tab: WorkspaceTab) {
     enterInterviewPage()
     return
   }
+  if (isInterviewPage.value && isListening.value) stopAsrStream(true)
   activeTab.value = tab
+  isSidebarOpen.value = false
+  if (tab === 'session') {
+    clearInterviewRoute()
+    void loadInterviewSessions()
+  }
 }
 
 function toggleSidebar() {
@@ -506,22 +598,269 @@ function clearFile(kind: UploadKind) {
   if (kind === 'questionBank') questionBank.value = null
 }
 
-function createSession() {
+function getLanguageLabel(language?: string | null) {
+  if (!language || language === 'zh-CN') return '中文'
+  if (language === 'en-US') return '英文'
+  return language
+}
+
+function getSessionStatusLabel(status?: InterviewSessionStatus | null) {
+  switch (status) {
+    case 'created':
+      return '待开始'
+    case 'in_progress':
+      return '进行中'
+    case 'completed':
+      return '已结束'
+    default:
+      return status || '待开始'
+  }
+}
+
+function getSessionStatusClass(status?: InterviewSessionStatus | null) {
+  if (status === 'in_progress') return 'running'
+  if (status === 'completed') return 'ended'
+  return 'draft'
+}
+
+function formatSessionDate(value?: string | null) {
+  if (!value) return '未开始'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
+function normalizeSessionSummary(data: unknown): InterviewSessionSummary | null {
+  if (!data || typeof data !== 'object') return null
+  const session = data as Partial<InterviewSessionSummary>
+  const id = Number(session.id)
+  if (!Number.isFinite(id)) return null
+  return {
+    id,
+    title: String(session.title || '未命名面试'),
+    jobTitle: String(session.jobTitle || '未填写岗位'),
+    language: String(session.language || 'zh-CN'),
+    status: session.status || 'created',
+    startedAt: session.startedAt ?? null,
+    completedAt: session.completedAt ?? null,
+    createdAt: session.createdAt ?? null,
+    updatedAt: session.updatedAt ?? null,
+  }
+}
+
+function normalizeSessionDetail(data: unknown): InterviewSessionDetail | null {
+  const summary = normalizeSessionSummary(data)
+  if (!summary || !data || typeof data !== 'object') return null
+  const detail = data as Partial<InterviewSessionDetail>
+  return {
+    ...summary,
+    jobDescription: detail.jobDescription ?? '',
+    transcriptText: detail.transcriptText ?? '',
+    transcriptSegments: Array.isArray(detail.transcriptSegments) ? detail.transcriptSegments : [],
+  }
+}
+
+function upsertSessionListItem(session: InterviewSessionSummary) {
+  const index = interviewSessions.value.findIndex((item) => item.id === session.id)
+  if (index >= 0) {
+    interviewSessions.value.splice(index, 1, session)
+  } else {
+    interviewSessions.value = [session, ...interviewSessions.value]
+  }
+}
+
+function syncSessionFormFromDetail(session: InterviewSessionDetail | InterviewSessionSummary) {
+  sessionForm.title = session.title
+  sessionForm.role = session.jobTitle
+  sessionForm.jobDescription = 'jobDescription' in session ? session.jobDescription || '' : sessionForm.jobDescription
+}
+
+function setSessionStateFromStatus(status: InterviewSessionStatus) {
+  if (status === 'completed') {
+    sessionState.value = 'ended'
+    return
+  }
+  sessionState.value = 'running'
+}
+
+async function loadInterviewSessions() {
+  if (!isLoggedIn.value) return
+  isSessionsLoading.value = true
+  sessionsError.value = ''
+  try {
+    const response = await requestApi<unknown>(interviewEndpoints.list, { method: 'GET', auth: true })
+    const payload = getApiData<unknown>(response)
+    const items = Array.isArray(payload)
+      ? payload
+      : payload && typeof payload === 'object' && Array.isArray((payload as { items?: unknown[] }).items)
+        ? (payload as { items: unknown[] }).items
+        : []
+    interviewSessions.value = items
+      .map(normalizeSessionSummary)
+      .filter((item): item is InterviewSessionSummary => Boolean(item))
+  } catch (error) {
+    sessionsError.value = error instanceof Error ? error.message : '面试列表加载失败，请稍后再试'
+  } finally {
+    isSessionsLoading.value = false
+  }
+}
+
+function openCreateInterviewModal() {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
+  createInterviewError.value = ''
+  showCreateInterviewModal.value = true
+}
+
+function closeCreateInterviewModal() {
+  if (isCreatingInterview.value) return
+  showCreateInterviewModal.value = false
+  createInterviewError.value = ''
+}
+
+async function createSession() {
   if (!isLoggedIn.value) {
     showToast('请先完成邮箱登录')
     return
   }
   if (!sessionForm.title.trim() || !sessionForm.role.trim()) {
+    createInterviewError.value = '请填写面试名称和面试岗位'
     showToast('请填写面试名称和岗位')
     return
   }
-  sessionState.value = 'running'
-  interviewSessionId.value = `local-${Date.now()}`
+
+  isCreatingInterview.value = true
+  createInterviewError.value = ''
+  try {
+    const response = await requestJson<unknown>(interviewEndpoints.create, {
+      title: sessionForm.title.trim(),
+      jobTitle: sessionForm.role.trim(),
+      jobDescription: sessionForm.jobDescription.trim(),
+      language: 'zh-CN',
+    }, true)
+    const detail = normalizeSessionDetail(getApiData(response))
+    if (!detail) throw new Error('后端返回的面试数据不完整')
+    upsertSessionListItem(detail)
+    showCreateInterviewModal.value = false
+    showToast('我的面试已创建')
+  } catch (error) {
+    createInterviewError.value = error instanceof Error ? error.message : '创建面试失败，请稍后再试'
+  } finally {
+    isCreatingInterview.value = false
+  }
+}
+
+function resetInterviewWorkspace() {
+  stopAsrStream(false)
+  chatLog.value = ''
+  chatDraft.value = '面试官：请介绍一下你最近做过的高并发项目？\n面试官：为什么你们当时选择消息队列削峰？'
+  questions.value = []
+  selectedQuestionId.value = null
+  interviewLines.value = []
+  selectedLineId.value = null
+  editingLineId.value = null
+  editingLineText.value = ''
   answerPages.value = []
   activeAnswerIndex.value = -1
-  activeTab.value = 'interview'
-  maybeShowInterviewSetup()
-  showToast('我的面试已创建')
+  showInterviewSetup.value = false
+  hasSeenInterviewSetup.value = false
+  clearSpeechPendingPreview()
+  resetAsrSegmentState()
+  asrStatus.value = 'idle'
+  asrError.value = ''
+}
+
+function transcriptSegmentToLine(segment: InterviewTranscriptSegment, index: number): InterviewLine | null {
+  const text = cleanSpeechChunk(segment.text ?? '')
+  if (!text) return null
+  const speakerInfo = getSpeakerInfo({
+    speakerId: segment.speakerId,
+    speakerLabel: segment.speakerLabel ?? undefined,
+  })
+  const segmentId = segment.segmentId !== undefined && segment.segmentId !== null
+    ? String(segment.segmentId)
+    : `saved-${segment.id ?? index}`
+  return {
+    id: segment.id ?? Date.now() + index,
+    text,
+    source: 'speech',
+    createdAt: formatSessionDate(segment.updatedAt || segment.createdAt),
+    speakerId: speakerInfo.speakerId,
+    speakerLabel: speakerInfo.speakerLabel,
+    asrSegments: [{
+      segmentId,
+      text,
+      speakerId: speakerInfo.speakerId,
+      speakerLabel: speakerInfo.speakerLabel,
+      definite: segment.definite ?? true,
+      startTimeMs: isValidNumber(segment.startTimeMs) ? segment.startTimeMs : null,
+      endTimeMs: isValidNumber(segment.endTimeMs) ? segment.endTimeMs : null,
+    }],
+    hasPartial: segment.definite === false,
+  }
+}
+
+function applyInterviewDetail(detail: InterviewSessionDetail) {
+  activeInterviewSession.value = detail
+  interviewSessionId.value = String(detail.id)
+  syncSessionFormFromDetail(detail)
+  setSessionStateFromStatus(detail.status)
+  resetInterviewWorkspace()
+  activeInterviewSession.value = detail
+  interviewSessionId.value = String(detail.id)
+  const lines = [...(detail.transcriptSegments ?? [])]
+    .sort((left, right) => (left.segmentIndex ?? 0) - (right.segmentIndex ?? 0))
+    .map(transcriptSegmentToLine)
+    .filter((line): line is InterviewLine => Boolean(line))
+  interviewLines.value = lines
+  selectedLineId.value = lines.find((line) => isQuestionLike(line.text))?.id ?? lines.at(-1)?.id ?? null
+  syncInterviewTextFromLines(false)
+}
+
+function pushInterviewRoute(sessionId: string | number) {
+  const nextPath = `/interviews/${encodeURIComponent(String(sessionId))}`
+  if (window.location.pathname !== nextPath) {
+    window.history.pushState({}, '', nextPath)
+  }
+}
+
+function clearInterviewRoute() {
+  if (window.location.pathname.startsWith('/interviews/')) {
+    window.history.pushState({}, '', '/')
+  }
+}
+
+async function loadInterviewDetail(sessionId: string | number, options: { pushRoute?: boolean } = {}) {
+  if (!isLoggedIn.value) return
+  isInterviewDetailLoading.value = true
+  try {
+    const response = await requestApi<unknown>(interviewEndpoints.detail(sessionId), { method: 'GET', auth: true })
+    const detail = normalizeSessionDetail(getApiData(response))
+    if (!detail) throw new Error('后端返回的面试详情不完整')
+    applyInterviewDetail(detail)
+    upsertSessionListItem(detail)
+    activeTab.value = 'interview'
+    isSidebarOpen.value = false
+    if (options.pushRoute) pushInterviewRoute(detail.id)
+    maybeShowInterviewSetup()
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '面试详情加载失败，请稍后再试')
+    activeTab.value = 'session'
+    clearInterviewRoute()
+  } finally {
+    isInterviewDetailLoading.value = false
+  }
+}
+
+function enterInterviewSession(session: InterviewSessionSummary) {
+  void loadInterviewDetail(session.id, { pushRoute: true })
 }
 
 function splitSentences(text: string) {
@@ -963,13 +1302,18 @@ function enterInterviewPage() {
     showToast('请先完成邮箱登录')
     return
   }
-  if (sessionState.value === 'draft') {
-    sessionState.value = 'running'
-    interviewSessionId.value = `local-${Date.now()}`
+  if (activeInterviewSession.value) {
+    activeTab.value = 'interview'
+    isSidebarOpen.value = false
+    pushInterviewRoute(activeInterviewSession.value.id)
+    maybeShowInterviewSetup()
+    return
   }
-  activeTab.value = 'interview'
+  activeTab.value = 'session'
   isSidebarOpen.value = false
-  maybeShowInterviewSetup()
+  clearInterviewRoute()
+  void loadInterviewSessions()
+  showToast('请先选择或新建一场面试')
 }
 
 function maybeShowInterviewSetup() {
@@ -1067,6 +1411,7 @@ function logAsrEvent(
     status: asrStatus.value,
     socketState: getSocketReadyState(socket),
     requestId: interviewSessionId.value,
+    interviewSessionId: interviewSessionId.value,
     ...detail,
   })
 }
@@ -1079,6 +1424,7 @@ function sendAsrCommand(message: AsrClientMessage, socket = asrSocket) {
   socket.send(JSON.stringify(message))
   logAsrEvent('command_sent', {
     command: message.command,
+    interviewSessionId: message.interviewSessionId,
     tokenPresent: Boolean(message.token),
     tokenLength: message.token?.length ?? 0,
   }, 'info', socket)
@@ -1164,6 +1510,10 @@ function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
       return
     case 'READY':
       asrStatus.value = 'live'
+      if (activeInterviewSession.value) {
+        activeInterviewSession.value.status = 'in_progress'
+        upsertSessionListItem(activeInterviewSession.value)
+      }
       return
     case 'PARTIAL':
       if (protocolSegments.length) {
@@ -1318,6 +1668,7 @@ function stopMicMonitor() {
 }
 
 async function startAsrSocket(token: string) {
+  if (!interviewSessionId.value) throw new Error('请先选择或创建面试后再开始识别')
   asrStartVersion += 1
   const startVersion = asrStartVersion
   closeAsrSocket()
@@ -1351,7 +1702,12 @@ async function startAsrSocket(token: string) {
       if (asrSocket !== socket || asrStartVersion !== startVersion) return
       asrStatus.value = 'authenticating'
       logAsrEvent('socket_open', { startVersion }, 'info', socket)
-      sendAsrCommand({ command: 'AUTH', token, requestId: interviewSessionId.value }, socket)
+      sendAsrCommand({
+        command: 'AUTH',
+        token,
+        requestId: interviewSessionId.value,
+        interviewSessionId: asrBusinessInterviewSessionId.value,
+      }, socket)
     }
     socket.onmessage = (event) => {
       if (asrSocket !== socket || asrStartVersion !== startVersion) return
@@ -1415,6 +1771,10 @@ async function toggleListening() {
     return
   }
   if (sessionState.value === 'ended') return
+  if (!interviewSessionId.value) {
+    showToast('请先选择或新建一场面试')
+    return
+  }
   const token = getAuthToken()
   if (!token) {
     showToast('登录态已失效，请重新登录后再开始识别')
@@ -1618,7 +1978,7 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
   }
 
   try {
-    const data = await requestJson<unknown>(interviewEndpoints.answer(interviewSessionId.value), requestBody as unknown as Record<string, unknown>)
+    const data = await requestJson<unknown>(interviewEndpoints.answer(interviewSessionId.value), requestBody as unknown as Record<string, unknown>, true)
     pushAnswerPage(normalizeAnswerPage(data, target.text, source))
     showToast('回答建议已生成')
   } catch {
@@ -1649,38 +2009,6 @@ async function copyCurrentAnswer() {
   }
 }
 
-function endSession() {
-  if (sessionState.value !== 'running') return
-  sessionState.value = 'ended'
-  if (isListening.value) stopAsrStream(true)
-  clearSpeechPendingPreview()
-  stopMicMonitor()
-  activeTab.value = 'interview'
-  showToast('当前面试已结束')
-}
-
-function resetDemo() {
-  sessionState.value = 'draft'
-  activeTab.value = 'session'
-  chatLog.value = ''
-  chatDraft.value = '面试官：请介绍一下你最近做过的高并发项目？\n面试官：为什么你们当时选择消息队列削峰？'
-  questions.value = []
-  selectedQuestionId.value = null
-  interviewLines.value = []
-  selectedLineId.value = null
-  editingLineId.value = null
-  editingLineText.value = ''
-  answerPages.value = []
-  activeAnswerIndex.value = -1
-  showInterviewSetup.value = false
-  hasSeenInterviewSetup.value = false
-  resetAsrSegmentState()
-  clearSpeechPendingPreview()
-  stopAsrStream(false)
-  asrStatus.value = 'idle'
-  asrError.value = ''
-}
-
 function handleKeydown(event: KeyboardEvent) {
   if (event.ctrlKey && event.key === 'Enter' && !isMobileViewport.value && isInterviewPage.value) {
     event.preventDefault()
@@ -1694,6 +2022,20 @@ function handleResize() {
   interviewMode.value = isMobileViewport.value ? 'mobile' : 'desktop'
 }
 
+function getSessionIdFromPath() {
+  const match = window.location.pathname.match(/^\/interviews\/([^/]+)$/)
+  return match ? decodeURIComponent(match[1]) : ''
+}
+
+function handlePopState() {
+  const routeSessionId = getSessionIdFromPath()
+  if (routeSessionId) {
+    void loadInterviewDetail(routeSessionId)
+    return
+  }
+  if (isInterviewPage.value) activeTab.value = 'session'
+}
+
 watch([interviewLines, speechInterimText, isInterviewPage], () => {
   if (!isInterviewPage.value) return
   void scrollTranscriptToLatest()
@@ -1702,12 +2044,20 @@ watch([interviewLines, speechInterimText, isInterviewPage], () => {
 onMounted(() => {
   restoreLogin()
   viewportWidth.value = window.innerWidth
+  const routeSessionId = getSessionIdFromPath()
+  if (isLoggedIn.value && routeSessionId) {
+    void loadInterviewDetail(routeSessionId)
+  } else if (isLoggedIn.value) {
+    void loadInterviewSessions()
+  }
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('resize', handleResize)
+  window.addEventListener('popstate', handlePopState)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('resize', handleResize)
+  window.removeEventListener('popstate', handlePopState)
   window.clearInterval(codeTimer)
   stopAsrStream(false)
 })
@@ -1776,9 +2126,9 @@ onUnmounted(() => {
           <span class="logo-mark">秒上岸</span>
         </div>
         <div class="top-nav">
-          <button class="nav-link" :class="{ active: activeTab !== 'interview' }" type="button" @click="openTab('resume')">AI面试助手</button>
-          <button class="nav-link" type="button" @click="openTab('knowledge')">我的资料</button>
-          <button class="nav-link" :class="{ active: activeTab === 'interview' }" type="button" @click="enterInterviewPage">我的面试</button>
+          <button class="nav-link" :class="{ active: activeTab === 'resume' }" type="button" @click="openTab('resume')">AI面试助手</button>
+          <button class="nav-link" :class="{ active: activeTab === 'knowledge' }" type="button" @click="openTab('knowledge')">我的资料</button>
+          <button class="nav-link" :class="{ active: activeTab === 'session' || activeTab === 'interview' }" type="button" @click="openTab('session')">我的面试</button>
         </div>
         <div class="user-chip">
           <span>{{ userEmail }}</span>
@@ -1796,7 +2146,7 @@ onUnmounted(() => {
           <div class="sidebar-group">
             <button class="sidebar-item" :class="{ active: activeTab === 'resume' }" @click="openTab('resume')">我的简历</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'knowledge' }" @click="openTab('knowledge')">题库资料</button>
-            <button class="sidebar-item" :class="{ active: activeTab === 'interview' }" @click="enterInterviewPage">我的面试</button>
+            <button class="sidebar-item" :class="{ active: activeTab === 'session' || activeTab === 'interview' }" @click="openTab('session')">我的面试</button>
           </div>
           <div class="progress-card">
             <strong>准备进度</strong>
@@ -1854,42 +2204,89 @@ onUnmounted(() => {
           </div>
 
           <section v-if="activeTab === 'session'" class="session-panel">
-            <div class="session-form">
+            <div class="session-list-head">
               <div>
-                <label>
-                  面试名称
-                  <input v-model.trim="sessionForm.title" :disabled="isRunning" />
-                </label>
+                <strong>面试列表</strong>
+                <span>创建记录后进入真正面试页，实时转写会绑定到当前面试。</span>
               </div>
-              <div>
-                <label>
-                  目标岗位
-                  <input v-model.trim="sessionForm.role" :disabled="isRunning" />
-                </label>
-              </div>
-              <div class="session-actions">
-                <button class="primary-button" :disabled="isRunning" @click="createSession">新建面试</button>
-                <button class="danger-button" :disabled="!isRunning" @click="endSession">结束</button>
-                <button class="text-button" type="button" @click="resetDemo">重置</button>
-              </div>
+              <button class="primary-button" type="button" @click="openCreateInterviewModal">新建面试</button>
+            </div>
+
+            <div v-if="sessionsError" class="inline-error">
+              <span>{{ sessionsError }}</span>
+              <button type="button" @click="loadInterviewSessions">重试</button>
+            </div>
+
+            <div v-if="isSessionsLoading" class="loading-box session-loading">
+              <span class="spinner"></span>
+              正在加载我的面试...
+            </div>
+
+            <div v-else-if="interviewSessions.length === 0" class="empty-card session-empty-card">
+              <strong>还没有面试记录</strong>
+              <p>点击“新建面试”填写面试名称和岗位信息，保存后就能进入实时面试页。</p>
+              <button class="secondary-button" type="button" @click="openCreateInterviewModal">新建第一场面试</button>
+            </div>
+
+            <div v-else class="interview-card-grid">
+              <article
+                v-for="session in interviewSessions"
+                :key="session.id"
+                class="interview-session-card"
+                tabindex="0"
+                @click="enterInterviewSession(session)"
+                @keydown.enter.prevent="enterInterviewSession(session)"
+              >
+                <div class="session-card-top">
+                  <span :class="['status-pill', getSessionStatusClass(session.status)]">
+                    {{ getSessionStatusLabel(session.status) }}
+                  </span>
+                  <small>{{ formatSessionDate(session.createdAt) }}</small>
+                </div>
+                <h2>{{ session.title }}</h2>
+                <dl>
+                  <div>
+                    <dt>岗位</dt>
+                    <dd>{{ session.jobTitle }}</dd>
+                  </div>
+                  <div>
+                    <dt>语言</dt>
+                    <dd>{{ getLanguageLabel(session.language) }}</dd>
+                  </div>
+                  <div>
+                    <dt>最近更新</dt>
+                    <dd>{{ formatSessionDate(session.updatedAt) }}</dd>
+                  </div>
+                </dl>
+                <button class="secondary-button" type="button" @click.stop="enterInterviewSession(session)">
+                  查看面试
+                </button>
+              </article>
             </div>
           </section>
         </section>
 
         <section v-else class="interview-room">
           <header class="interview-topbar">
-            <button class="room-back" type="button" aria-label="返回工作台" @click="openTab('resume')">‹</button>
+            <button class="room-back" type="button" aria-label="返回我的面试" @click="openTab('session')">‹</button>
             <div class="room-title">
-              <strong>{{ sessionForm.title || '我的面试' }}</strong>
-              <span>{{ interviewAudioStatus }}</span>
+              <strong>{{ currentInterviewTitle }}</strong>
+              <span>{{ currentInterviewSubtitle }} · {{ interviewAudioStatus }}</span>
             </div>
             <div class="room-actions">
+              <button class="ghost-button" type="button" :disabled="isInterviewDetailLoading || !interviewSessionId" @click="loadInterviewDetail(interviewSessionId)">
+                刷新
+              </button>
               <button class="ghost-button" type="button" @click="showInterviewSetup = true">设置</button>
               <button class="primary-button listen-button" type="button" :disabled="sessionState === 'ended' || isSpeechStarting" @click="toggleListening">
                 {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
               </button>
             </div>
           </header>
+
+          <div v-if="isInterviewDetailLoading" class="interview-loading-strip">
+            正在同步面试详情...
+          </div>
 
           <div class="interview-notice-grid">
             <div class="ai-notice good">{{ interviewModeTip }}</div>
@@ -2042,6 +2439,42 @@ onUnmounted(() => {
             </button>
           </div>
         </section>
+      </div>
+
+      <div v-if="showCreateInterviewModal" class="interview-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="create-interview-title">
+        <form class="interview-modal create-interview-modal" @submit.prevent="createSession">
+          <button class="modal-close" type="button" aria-label="关闭" @click="closeCreateInterviewModal">×</button>
+          <h2 id="create-interview-title">新建面试</h2>
+          <p>保存后会生成一条面试记录，进入面试页时实时听写会绑定到这场面试。</p>
+
+          <div class="create-interview-form">
+            <label>
+              面试名称
+              <input v-model.trim="sessionForm.title" type="text" maxlength="200" placeholder="例如：后端开发一面模拟" />
+            </label>
+            <label>
+              面试岗位
+              <input v-model.trim="sessionForm.role" type="text" maxlength="200" placeholder="例如：Java工程师" />
+            </label>
+            <label class="full-field">
+              岗位说明
+              <textarea v-model.trim="sessionForm.jobDescription" rows="4" placeholder="例如：负责 Spring Boot 后端服务开发" />
+            </label>
+            <div class="language-preview">
+              <strong>语言</strong>
+              <span>中文</span>
+            </div>
+          </div>
+
+          <p v-if="createInterviewError" class="form-error">{{ createInterviewError }}</p>
+
+          <div class="modal-actions">
+            <button class="ghost-button" type="button" @click="closeCreateInterviewModal">取消</button>
+            <button class="primary-button" type="submit" :disabled="isCreatingInterview">
+              {{ isCreatingInterview ? '保存中' : '保存' }}
+            </button>
+          </div>
+        </form>
       </div>
     </section>
 
