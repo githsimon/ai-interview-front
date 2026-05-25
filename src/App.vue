@@ -1508,8 +1508,7 @@ function transcriptSegmentToLine(segment: InterviewTranscriptSegment, index: num
 }
 
 function segmentsToInterviewLines(segments: InterviewTranscriptSegment[]) {
-  return [...segments]
-    .sort((left, right) => (left.segmentIndex ?? 0) - (right.segmentIndex ?? 0))
+  return segments
     .map(transcriptSegmentToLine)
     .filter((line): line is InterviewLine => Boolean(line))
 }
