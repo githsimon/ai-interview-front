@@ -3326,7 +3326,6 @@ onUnmounted(() => {
               />
             </div>
             <div class="bottom-actions">
-              <button class="ghost-button" type="button" disabled>截图答题</button>
               <button :class="['shortcut-button', { pulse: shortcutPulse }]" type="button" @click="quickAnswer('button')">
                 {{ quickAnswerLabel }}
               </button>
