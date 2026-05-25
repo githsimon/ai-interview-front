@@ -6,7 +6,6 @@ type SessionState = 'draft' | 'running'
 type WorkspaceTab = 'resume' | 'knowledge' | 'session' | 'interview'
 type InterviewMode = 'mobile' | 'desktop'
 type QuickAnswerSource = 'shortcut' | 'sentence' | 'button'
-type SpeechPermissionState = 'idle' | 'requesting' | 'granted' | 'denied' | 'unsupported'
 type AsrStatus = 'idle' | 'connecting' | 'authenticating' | 'ready' | 'live' | 'stopping' | 'error' | 'closed'
 type MicMonitorState = 'idle' | 'requesting' | 'active' | 'denied' | 'unsupported'
 type InterviewSessionStatus = 'created' | 'in_progress' | 'completed' | string
@@ -79,6 +78,8 @@ interface QuickAnswerStreamEvent extends InterviewAnswerResponse {
 
 interface AuthResponseData {
   token?: string
+  accessToken?: string
+  jwt?: string
 }
 
 interface ResumeInfo {
@@ -238,7 +239,8 @@ const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么
 const speechNoiseWords = ['嗯', '啊', '呃', '额', '喂', '哦', '噢', '哎', '唉', '诶', '哈']
 const authStorageKey = 'miaoshangan_user_email'
 const authTokenStorageKey = 'miaoshangan_auth_token'
-const interviewSetupStorageKey = 'miaoshangan_seen_interview_setup_ids'
+const loginEmailDraftStorageKey = 'miaoshangan_login_email_draft'
+const interviewAnswerPagesStoragePrefix = 'miaoshangan_interview_answer_pages'
 const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
@@ -289,6 +291,12 @@ interface ApiPayload {
   data?: unknown
 }
 
+interface CachedAnswerPagesState {
+  version: 1
+  pages: AnswerPage[]
+  activeAnswerIndex: number
+}
+
 class ApiRequestError extends Error {
   code: string
   status: number
@@ -313,6 +321,7 @@ const sessionForm = reactive({
 })
 
 const userEmail = ref('')
+const authToken = ref('')
 const loginError = ref('')
 const isLoginSubmitting = ref(false)
 const isCodeSending = ref(false)
@@ -358,6 +367,7 @@ const chatLog = ref('')
 const questions = ref<Question[]>([])
 const selectedQuestionId = ref<number | null>(null)
 const isGenerating = ref(false)
+const isQuickAnswerRequesting = ref(false)
 const answerPages = ref<AnswerPage[]>([])
 const activeAnswerIndex = ref(-1)
 const interviewLines = ref<InterviewLine[]>([])
@@ -371,9 +381,6 @@ const isTranscriptLoadingPrevious = ref(false)
 const transcriptError = ref('')
 const preserveTranscriptScroll = ref(false)
 const interviewMode = ref<InterviewMode>('desktop')
-const showInterviewSetup = ref(false)
-const seenInterviewSetupIds = ref<Set<string>>(new Set())
-const speechPermissionState = ref<SpeechPermissionState>('idle')
 const isListening = ref(false)
 const speechInterimText = ref('')
 const isSpeechStarting = ref(false)
@@ -407,6 +414,7 @@ let speechCommitTimer = 0
 let transcriptLoadVersion = 0
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
+const hasAuthToken = computed(() => Boolean(authToken.value || getStoredAuthToken()))
 const isInterviewPage = computed(() => activeTab.value === 'interview')
 const isMobileViewport = computed(() => viewportWidth.value <= 760)
 const rawInterviewText = computed(() => interviewLines.value.map((line) => `${getLineSpeakerLabel(line)}：${line.text}`).join('\n'))
@@ -701,15 +709,21 @@ function startCodeCountdown() {
 
 function persistLogin(email: string, token = '') {
   userEmail.value = email
+  authToken.value = token
   try {
     window.localStorage.setItem(authStorageKey, email)
-    if (token) window.localStorage.setItem(authTokenStorageKey, token)
+    if (token) {
+      window.localStorage.setItem(authTokenStorageKey, token)
+    } else {
+      window.localStorage.removeItem(authTokenStorageKey)
+    }
+    window.localStorage.removeItem(loginEmailDraftStorageKey)
   } catch {
     // 浏览器禁用本地存储时，仍保留当前会话内登录态。
   }
 }
 
-function getAuthToken() {
+function getStoredAuthToken() {
   try {
     return window.localStorage.getItem(authTokenStorageKey) ?? ''
   } catch {
@@ -717,42 +731,174 @@ function getAuthToken() {
   }
 }
 
-function restoreSeenInterviewSetupIds() {
-  try {
-    const savedIds = JSON.parse(window.localStorage.getItem(interviewSetupStorageKey) || '[]')
-    if (Array.isArray(savedIds)) {
-      seenInterviewSetupIds.value = new Set(savedIds.map(String))
-    }
-  } catch {
-    seenInterviewSetupIds.value = new Set()
+function getAuthToken() {
+  return authToken.value || getStoredAuthToken()
+}
+
+function getAuthTokenFromLoginResponse(data: unknown) {
+  const payload = data && typeof data === 'object' && 'data' in data ? (data as ApiPayload).data : data
+  const authData = (payload && typeof payload === 'object' ? payload : {}) as AuthResponseData
+  return authData.token || authData.accessToken || authData.jwt || ''
+}
+
+function getInterviewAnswerPagesStorageKey(sessionId: string | number = interviewSessionId.value) {
+  const normalizedEmail = userEmail.value.trim().toLowerCase()
+  const normalizedSessionId = String(sessionId || '').trim()
+  if (!normalizedEmail || !normalizedSessionId) return ''
+  return [
+    interviewAnswerPagesStoragePrefix,
+    encodeURIComponent(normalizedEmail),
+    encodeURIComponent(normalizedSessionId),
+  ].join(':')
+}
+
+function normalizeStringList(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+}
+
+function normalizeCachedResumeSnippets(value: unknown): ResumeSnippet[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item): ResumeSnippet | null => {
+      if (!item || typeof item !== 'object') return null
+      const snippet = item as Partial<ResumeSnippet>
+      const content = String(snippet.content || '').trim()
+      if (!content) return null
+      const normalizedSnippet: ResumeSnippet = {
+        content,
+      }
+      if (snippet.sourceId !== undefined) normalizedSnippet.sourceId = snippet.sourceId
+      if (isValidNumber(snippet.similarityScore)) normalizedSnippet.similarityScore = snippet.similarityScore
+      return normalizedSnippet
+    })
+    .filter((item): item is ResumeSnippet => Boolean(item))
+}
+
+function isAnswerPageCacheable(page: AnswerPage) {
+  return Boolean(page.generatedAnswer.trim())
+}
+
+function normalizeCachedAnswerPage(value: unknown, index: number): AnswerPage | null {
+  if (!value || typeof value !== 'object') return null
+  const page = value as Partial<AnswerPage>
+  const generatedAnswer = String(page.generatedAnswer || '')
+  if (!generatedAnswer.trim()) return null
+  const source = page.source === 'shortcut' || page.source === 'sentence' || page.source === 'button'
+    ? page.source
+    : 'button'
+
+  return {
+    id: isValidNumber(page.id) ? page.id : Date.now() + index,
+    question: String(page.question || '').trim() || '未命名问题',
+    basis: String(page.basis || '').trim(),
+    answerPoints: normalizeStringList(page.answerPoints),
+    followUpTips: normalizeStringList(page.followUpTips),
+    generatedAnswer,
+    createdAt: String(page.createdAt || '').trim() || formatTime(),
+    source,
+    matchedQuestion: page.matchedQuestion ? String(page.matchedQuestion) : undefined,
+    matchedAnswer: page.matchedAnswer ? String(page.matchedAnswer) : undefined,
+    similarityScore: isValidNumber(page.similarityScore) ? page.similarityScore : null,
+    matchedResumeSnippets: normalizeCachedResumeSnippets(page.matchedResumeSnippets),
+    provider: page.provider ? String(page.provider) : undefined,
+    isStreamingStarted: true,
   }
 }
 
-function persistSeenInterviewSetupIds() {
+function persistInterviewAnswerPages(sessionId: string | number = interviewSessionId.value) {
+  const storageKey = getInterviewAnswerPagesStorageKey(sessionId)
+  if (!storageKey) return
   try {
-    window.localStorage.setItem(interviewSetupStorageKey, JSON.stringify([...seenInterviewSetupIds.value]))
+    const pages = answerPages.value.filter(isAnswerPageCacheable).map((page) => ({
+      ...page,
+      isStreamingStarted: true,
+    }))
+    if (!pages.length) {
+      window.localStorage.removeItem(storageKey)
+      return
+    }
+    const activePageId = currentAnswerPage.value && isAnswerPageCacheable(currentAnswerPage.value)
+      ? currentAnswerPage.value.id
+      : pages.at(-1)?.id
+    const nextActiveAnswerIndex = activePageId
+      ? Math.max(0, pages.findIndex((page) => page.id === activePageId))
+      : Math.min(activeAnswerIndex.value, pages.length - 1)
+    const cachedState: CachedAnswerPagesState = {
+      version: 1,
+      pages,
+      activeAnswerIndex: nextActiveAnswerIndex >= 0 ? nextActiveAnswerIndex : pages.length - 1,
+    }
+    window.localStorage.setItem(storageKey, JSON.stringify(cachedState))
   } catch {
-    // 浏览器禁用本地存储时，仍保留当前会话内的设置弹窗状态。
+    // 本地缓存只是刷新兜底，失败不影响快答主流程。
+  }
+}
+
+function restoreInterviewAnswerPages(sessionId: string | number = interviewSessionId.value) {
+  const storageKey = getInterviewAnswerPagesStorageKey(sessionId)
+  if (!storageKey) return
+  try {
+    const cachedState = JSON.parse(window.localStorage.getItem(storageKey) || 'null') as Partial<CachedAnswerPagesState> | null
+    const pages = Array.isArray(cachedState?.pages)
+      ? cachedState.pages
+        .map(normalizeCachedAnswerPage)
+        .filter((page): page is AnswerPage => Boolean(page))
+      : []
+    answerPages.value = pages
+    activeAnswerIndex.value = pages.length
+      ? Math.min(Math.max(Number(cachedState?.activeAnswerIndex) || 0, 0), pages.length - 1)
+      : -1
+  } catch {
+    answerPages.value = []
+    activeAnswerIndex.value = -1
+  }
+}
+
+function persistLoginEmailDraft(email: string) {
+  try {
+    if (email) {
+      window.localStorage.setItem(loginEmailDraftStorageKey, email)
+    } else {
+      window.localStorage.removeItem(loginEmailDraftStorageKey)
+    }
+  } catch {
+    // 浏览器禁用本地存储时，登录页仍使用当前内存里的输入。
+  }
+}
+
+function restoreLoginEmailDraft() {
+  try {
+    loginForm.email = window.localStorage.getItem(loginEmailDraftStorageKey) ?? ''
+  } catch {
+    loginForm.email = ''
   }
 }
 
 function restoreLogin() {
-  restoreSeenInterviewSetupIds()
   let storedEmail = ''
   try {
+    const storedToken = getStoredAuthToken()
     storedEmail = window.localStorage.getItem(authStorageKey) ?? ''
+    authToken.value = storedToken
   } catch {
     storedEmail = ''
+    authToken.value = ''
   }
   if (storedEmail && isValidEmail(storedEmail)) {
     userEmail.value = storedEmail
     activeTab.value = 'resume'
+    return
   }
+  restoreLoginEmailDraft()
 }
 
 function logout() {
   stopAsrStream(false)
   userEmail.value = ''
+  authToken.value = ''
   isSidebarOpen.value = false
   activeTab.value = 'resume'
   resume.value = null
@@ -772,6 +918,7 @@ function logout() {
   try {
     window.localStorage.removeItem(authStorageKey)
     window.localStorage.removeItem(authTokenStorageKey)
+    window.localStorage.removeItem(loginEmailDraftStorageKey)
   } catch {
     // 忽略存储清理失败，当前会话状态已经退出。
   }
@@ -800,9 +947,9 @@ async function login() {
       email: loginForm.email,
       code: loginForm.code.trim(),
     })
-    const payload = data && typeof data === 'object' && 'data' in data ? (data as ApiPayload).data : data
-    const authData = (payload && typeof payload === 'object' ? payload : {}) as AuthResponseData
-    persistLogin(loginForm.email, authData.token ?? '')
+    const token = getAuthTokenFromLoginResponse(data)
+    if (!token) throw new ApiRequestError('登录响应缺少登录凭证，请稍后重试')
+    persistLogin(loginForm.email, token)
     void loadWorkspaceData()
     showToast('登录成功，已进入工作台')
   } catch (error) {
@@ -1379,6 +1526,11 @@ async function createSession() {
     const detail = normalizeSessionDetail(getApiData(response))
     if (!detail) throw new Error('后端返回的面试数据不完整')
     upsertSessionListItem(detail)
+    applyInterviewDetail(detail)
+    activeTab.value = 'interview'
+    isSidebarOpen.value = false
+    pushInterviewRoute(detail.id)
+    syncInterviewModeWithViewport()
     showCreateInterviewModal.value = false
     showToast('我的面试已创建')
   } catch (error) {
@@ -1461,7 +1613,6 @@ function resetInterviewWorkspace() {
   selectedLineId.value = null
   answerPages.value = []
   activeAnswerIndex.value = -1
-  showInterviewSetup.value = false
   clearSpeechPendingPreview()
   resetAsrSegmentState()
   asrStatus.value = 'idle'
@@ -1619,6 +1770,7 @@ function applyInterviewDetail(detail: InterviewSessionDetail) {
   const lines = segmentsToInterviewLines(detail.transcriptSegments ?? [])
   interviewLines.value = lines
   selectedLineId.value = lines.at(-1)?.id ?? null
+  restoreInterviewAnswerPages(detail.id)
   syncInterviewTextFromLines(false)
 }
 
@@ -1653,7 +1805,7 @@ async function loadInterviewDetail(sessionId: string | number, options: { pushRo
     } else {
       void scrollTranscriptToLatest('auto')
     }
-    maybeShowInterviewSetup()
+    syncInterviewModeWithViewport()
   } catch (error) {
     showToast(error instanceof Error ? error.message : '面试详情加载失败，请稍后再试')
     activeTab.value = 'session'
@@ -2101,7 +2253,7 @@ function enterInterviewPage() {
     activeTab.value = 'interview'
     isSidebarOpen.value = false
     pushInterviewRoute(activeInterviewSession.value.id)
-    maybeShowInterviewSetup()
+    syncInterviewModeWithViewport()
     return
   }
   activeTab.value = 'session'
@@ -2111,17 +2263,8 @@ function enterInterviewPage() {
   showToast('请先选择或新建一场面试')
 }
 
-function maybeShowInterviewSetup() {
-  const sessionId = interviewSessionId.value
-  if (!sessionId || seenInterviewSetupIds.value.has(sessionId)) return
+function syncInterviewModeWithViewport() {
   interviewMode.value = isMobileViewport.value ? 'mobile' : 'desktop'
-  showInterviewSetup.value = true
-  seenInterviewSetupIds.value = new Set(seenInterviewSetupIds.value).add(sessionId)
-  persistSeenInterviewSetupIds()
-}
-
-function closeInterviewSetup() {
-  showInterviewSetup.value = false
 }
 
 function getAudioConstraints(): MediaTrackConstraints | boolean {
@@ -2149,27 +2292,6 @@ function updateMicLevel() {
     lastMicVoiceAt.value = Date.now()
   }
   audioLevelFrame = window.requestAnimationFrame(updateMicLevel)
-}
-
-async function requestMicrophoneAndEnter() {
-  speechPermissionState.value = 'requesting'
-  try {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      speechPermissionState.value = 'unsupported'
-      showToast('当前浏览器不支持麦克风授权，可手动输入面试内容')
-      showInterviewSetup.value = false
-      return
-    }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: getAudioConstraints() })
-    stream.getTracks().forEach((track) => track.stop())
-    speechPermissionState.value = 'granted'
-    showInterviewSetup.value = false
-    showToast('麦克风已授权，可以开始语音识别')
-  } catch {
-    speechPermissionState.value = 'denied'
-    showInterviewSetup.value = false
-    showToast('麦克风授权失败，仍可手动输入或粘贴对话')
-  }
 }
 
 function getAsrSocketUrl() {
@@ -2740,6 +2862,7 @@ function createStreamingAnswerPage(question: string, source: QuickAnswerSource):
 function pushAnswerPage(page: AnswerPage) {
   answerPages.value.push(page)
   activeAnswerIndex.value = answerPages.value.length - 1
+  persistInterviewAnswerPages()
   return answerPages.value[activeAnswerIndex.value] ?? page
 }
 
@@ -2753,6 +2876,7 @@ function updateAnswerPage(pageId: number, updater: (page: AnswerPage) => void) {
   const nextPage = { ...answerPages.value[pageIndex] }
   updater(nextPage)
   answerPages.value.splice(pageIndex, 1, nextPage)
+  persistInterviewAnswerPages()
   return nextPage
 }
 
@@ -2761,6 +2885,7 @@ function removeAnswerPage(pageId: number) {
   if (pageIndex < 0) return
   answerPages.value.splice(pageIndex, 1)
   activeAnswerIndex.value = answerPages.value.length ? Math.min(pageIndex, answerPages.value.length - 1) : -1
+  persistInterviewAnswerPages()
 }
 
 function applyQuickAnswerStreamEvent(pageId: number, event: QuickAnswerStreamEvent) {
@@ -2799,8 +2924,16 @@ function applyQuickAnswerStreamEvent(pageId: number, event: QuickAnswerStreamEve
 }
 
 async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
+  if (isQuickAnswerRequesting.value) {
+    showToast('快答正在生成中，请等待当前回答完成')
+    return
+  }
   if (!interviewSessionId.value) {
     showToast('请先选择或新建一场面试')
+    return
+  }
+  if (!hasAuthToken.value) {
+    showToast('登录凭证缺失，请重新登录后再使用快答')
     return
   }
   if (!line) {
@@ -2830,6 +2963,7 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
   const answerPage = pushAnswerPage(createStreamingAnswerPage(target.text, source))
   const answerPageId = answerPage.id
 
+  isQuickAnswerRequesting.value = true
   try {
     await requestQuickAnswerStream(quickAnswerEndpoint, requestBody, (event) => {
       applyQuickAnswerStreamEvent(answerPageId, event)
@@ -2838,7 +2972,7 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 401) {
       removeAnswerPage(answerPageId)
-      handleUnauthorized()
+      showToast('快答接口鉴权失败，已保留当前面试页，请稍后重试或重新登录')
       return
     }
     if (!(error instanceof TypeError)) {
@@ -2857,6 +2991,7 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
       showToast('后端未连接，已使用演示回答')
     }, 500)
   } finally {
+    isQuickAnswerRequesting.value = false
     window.setTimeout(() => {
       isGenerating.value = false
     }, 520)
@@ -2867,6 +3002,7 @@ function goAnswerPage(direction: -1 | 1) {
   const nextIndex = activeAnswerIndex.value + direction
   if (nextIndex < 0 || nextIndex >= answerPages.value.length) return
   activeAnswerIndex.value = nextIndex
+  persistInterviewAnswerPages()
 }
 
 async function copyCurrentAnswer() {
@@ -2888,8 +3024,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 function handleResize() {
   viewportWidth.value = window.innerWidth
-  if (!showInterviewSetup.value) return
-  interviewMode.value = isMobileViewport.value ? 'mobile' : 'desktop'
+  if (isInterviewPage.value && !isListening.value) syncInterviewModeWithViewport()
 }
 
 function getSessionIdFromPath() {
@@ -2905,6 +3040,10 @@ function handlePopState() {
   }
   if (isInterviewPage.value) activeTab.value = 'session'
 }
+
+watch(() => loginForm.email, (email) => {
+  if (!isLoggedIn.value) persistLoginEmailDraft(email.trim())
+})
 
 watch([interviewLines, speechInterimText, isInterviewPage], () => {
   if (!isInterviewPage.value) return
@@ -3211,15 +3350,6 @@ onUnmounted(() => {
               <button class="ghost-button" type="button" :disabled="isInterviewDetailLoading || !interviewSessionId" @click="loadInterviewDetail(interviewSessionId)">
                 刷新
               </button>
-              <button class="ghost-button" type="button" @click="showInterviewSetup = true">设置</button>
-              <button
-                class="ghost-button danger-ghost"
-                type="button"
-                :disabled="!activeInterviewSession || isSessionDeleting(activeInterviewSession.id)"
-                @click="activeInterviewSession && deleteInterviewSession(activeInterviewSession)"
-              >
-                {{ activeInterviewSession && isSessionDeleting(activeInterviewSession.id) ? '删除中' : '删除' }}
-              </button>
               <button class="primary-button listen-button" type="button" :disabled="isSpeechStarting" @click="toggleListening">
                 {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
               </button>
@@ -3268,7 +3398,7 @@ onUnmounted(() => {
                     <small>{{ line.createdAt }}</small>
                     <span class="line-state">{{ getLineStableStatus(line) }}</span>
                     <button type="button" @click.stop="copyLine(line)">复制</button>
-                    <button type="button" @click.stop="quickAnswer('sentence', line)">快答</button>
+                    <button type="button" :disabled="isQuickAnswerRequesting" @click.stop="quickAnswer('sentence', line)">快答</button>
                   </div>
                   <p>{{ line.text }}</p>
                 </article>
@@ -3295,7 +3425,7 @@ onUnmounted(() => {
                 </button>
               </div>
 
-              <div v-if="isGenerating && !currentAnswerPage?.isStreamingStarted" class="answer-loading">
+              <div v-if="isGenerating && currentAnswerPage && !currentAnswerPage.isStreamingStarted" class="answer-loading">
                 <span class="spinner"></span>
                 正在生成本页回答...
               </div>
@@ -3356,46 +3486,16 @@ onUnmounted(() => {
               />
             </div>
             <div class="bottom-actions">
-              <button :class="['shortcut-button', { pulse: shortcutPulse }]" type="button" @click="quickAnswer('button')">
+              <button
+                :class="['shortcut-button', { pulse: shortcutPulse }]"
+                type="button"
+                :disabled="isQuickAnswerRequesting"
+                @click="quickAnswer('button')"
+              >
                 {{ quickAnswerLabel }}
               </button>
             </div>
           </footer>
-        </section>
-      </div>
-
-      <div v-if="showInterviewSetup" class="interview-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="interview-setup-title">
-        <section class="interview-modal">
-          <button class="modal-close" type="button" aria-label="关闭" @click="closeInterviewSetup">×</button>
-          <h2 id="interview-setup-title">选择面试方式</h2>
-          <p>浏览器模式会通过电脑麦克风识别外放声音；手机电话或会议面试时，请让手机扬声器朝向电脑麦克风。</p>
-
-          <div class="mode-cards">
-            <button :class="{ active: interviewMode === 'mobile' }" type="button" @click="interviewMode = 'mobile'">
-              <span class="mode-illustration">手机</span>
-              <strong>手机面试</strong>
-              <small>适合电话/手机会议外放</small>
-            </button>
-            <button :class="{ active: interviewMode === 'desktop' }" type="button" @click="interviewMode = 'desktop'">
-              <span class="mode-illustration">电脑</span>
-              <strong>电脑面试</strong>
-              <small>适合电脑端会议或现场声音</small>
-            </button>
-          </div>
-
-          <div class="browser-mode-card">
-            <strong>{{ interviewMode === 'mobile' ? '手机外放识别建议' : '浏览器模式' }}</strong>
-            <span>{{ interviewMode === 'mobile' ? '降低失真' : '更轻量，更快捷' }}</span>
-            <p v-if="interviewMode === 'mobile'">手机距离电脑麦克风约 20-40cm，音量保持 60%-80%，不要贴太近，关闭电脑扬声器或避免电脑播放声音干扰，并尽量选择安静环境。</p>
-            <p v-else>当前只申请麦克风音频，不直接采集系统音频或会议软件内部声音。</p>
-          </div>
-
-          <div class="modal-actions">
-            <button class="ghost-button" type="button" @click="closeInterviewSetup">稍后授权</button>
-            <button class="primary-button" type="button" :disabled="speechPermissionState === 'requesting'" @click="requestMicrophoneAndEnter">
-              {{ speechPermissionState === 'requesting' ? '请求授权中' : '下一步' }}
-            </button>
-          </div>
         </section>
       </div>
 
