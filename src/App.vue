@@ -38,6 +38,7 @@ interface AnswerPage {
   similarityScore?: number | null
   matchedResumeSnippets?: ResumeSnippet[]
   provider?: string
+  isStreamingStarted?: boolean
 }
 
 interface InterviewLine {
@@ -69,6 +70,11 @@ interface InterviewAnswerResponse {
   followUpTips?: string[]
   basis?: string
   provider?: string
+}
+
+interface QuickAnswerStreamEvent extends InterviewAnswerResponse {
+  type?: 'metadata' | 'delta' | 'done' | 'error' | string
+  content?: string
 }
 
 interface AuthResponseData {
@@ -271,7 +277,7 @@ const knowledgeEndpoints = {
   deleteItem: (id: number) => `/api/knowledge/items/${encodeURIComponent(String(id))}`,
 }
 
-const quickAnswerEndpoint = '/api/quick-answer'
+const quickAnswerEndpoint = '/api/quick-answer/stream'
 
 interface ApiPayload {
   code?: number | string
@@ -562,6 +568,91 @@ async function requestApi<T>(
 
 async function requestJson<T>(url: string, body: Record<string, unknown>, auth = false) {
   return requestApi<T>(url, { method: 'POST', body, auth })
+}
+
+function parseSseEvent(rawEvent: string): QuickAnswerStreamEvent | null {
+  const lines = rawEvent.split('\n')
+  let eventName = ''
+  const dataLines: string[] = []
+
+  lines.forEach((line) => {
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim()
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).replace(/^ /, ''))
+    }
+  })
+
+  if (!dataLines.length) return null
+
+  try {
+    const payload = JSON.parse(dataLines.join('\n')) as QuickAnswerStreamEvent
+    return {
+      ...payload,
+      type: payload.type || eventName,
+    }
+  } catch {
+    throw new ApiRequestError('快答流解析失败，请稍后重试')
+  }
+}
+
+async function requestQuickAnswerStream(
+  url: string,
+  body: InterviewAnswerRequest,
+  onEvent: (event: QuickAnswerStreamEvent) => void,
+) {
+  const token = getAuthToken()
+  if (!token) throw new ApiRequestError('登录态已失效，请重新登录后再试', 'UNAUTHORIZED', 401)
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'text/event-stream',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  })
+
+  if (!response.ok) {
+    let data: unknown = null
+    try {
+      data = await response.clone().json()
+    } catch {
+      try {
+        const message = await response.text()
+        data = message ? { message } : null
+      } catch {
+        data = null
+      }
+    }
+    throw new ApiRequestError(getApiMessage(data) || '快答生成失败，请稍后重试', getApiCode(data), response.status)
+  }
+
+  if (!response.body) {
+    throw new ApiRequestError('当前浏览器不支持流式读取，请稍后重试')
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+
+    const events = buffer.replace(/\r\n/g, '\n').split('\n\n')
+    buffer = events.pop() ?? ''
+    events.forEach((rawEvent) => {
+      const event = parseSseEvent(rawEvent)
+      if (event) onEvent(event)
+    })
+  }
+
+  buffer += decoder.decode()
+  const event = parseSseEvent(buffer.replace(/\r\n/g, '\n'))
+  if (event) onEvent(event)
 }
 
 async function requestForm<T>(url: string, formData: FormData, auth = false) {
@@ -2599,41 +2690,86 @@ function buildFallbackAnswer(question: string, source: QuickAnswerSource): Answe
   }
 }
 
-function normalizeAnswerPage(data: unknown, question: string, source: QuickAnswerSource): AnswerPage {
-  const payload = data && typeof data === 'object' && 'data' in data && (data as ApiPayload).data
-    ? (data as ApiPayload).data
-    : data
-  const answerData = (payload && typeof payload === 'object' ? payload : {}) as InterviewAnswerResponse
-  const fallback = buildFallbackAnswer(question, source)
+function buildAnswerBasis(answerData: InterviewAnswerResponse, fallbackBasis: string) {
   const basisParts = []
   if (answerData.matchedQuestion) basisParts.push(`题库命中：${answerData.matchedQuestion}`)
   if (Array.isArray(answerData.matchedResumeSnippets) && answerData.matchedResumeSnippets.length) basisParts.push('已结合简历经历')
-  const basis = (answerData.basis || basisParts.join(' · ') || fallback.basis)
+  return (answerData.basis || basisParts.join(' · ') || fallbackBasis)
     .split(' · ')
     .map((part) => part.trim())
     .filter((part) => part && !part.startsWith('模型：'))
     .join(' · ')
+}
 
+function createStreamingAnswerPage(question: string, source: QuickAnswerSource): AnswerPage {
+  const fallback = buildFallbackAnswer(question, source)
   return {
+    ...fallback,
     id: Date.now(),
-    question: answerData.detectedQuestion || answerData.question || question,
-    basis,
-    answerPoints: Array.isArray(answerData.answerPoints) && answerData.answerPoints.length ? answerData.answerPoints : fallback.answerPoints,
-    followUpTips: Array.isArray(answerData.followUpTips) ? answerData.followUpTips : fallback.followUpTips,
-    generatedAnswer: answerData.generatedAnswer || answerData.answer || fallback.generatedAnswer,
-    createdAt: formatTime(),
-    source,
-    matchedQuestion: answerData.matchedQuestion,
-    matchedAnswer: answerData.matchedAnswer,
-    similarityScore: typeof answerData.similarityScore === 'number' ? answerData.similarityScore : null,
-    matchedResumeSnippets: Array.isArray(answerData.matchedResumeSnippets) ? answerData.matchedResumeSnippets : [],
-    provider: answerData.provider,
+    answerPoints: [],
+    generatedAnswer: '',
   }
 }
 
 function pushAnswerPage(page: AnswerPage) {
   answerPages.value.push(page)
   activeAnswerIndex.value = answerPages.value.length - 1
+  return answerPages.value[activeAnswerIndex.value] ?? page
+}
+
+function findAnswerPage(pageId: number) {
+  return answerPages.value.find((item) => item.id === pageId) ?? null
+}
+
+function updateAnswerPage(pageId: number, updater: (page: AnswerPage) => void) {
+  const pageIndex = answerPages.value.findIndex((item) => item.id === pageId)
+  if (pageIndex < 0) return null
+  const nextPage = { ...answerPages.value[pageIndex] }
+  updater(nextPage)
+  answerPages.value.splice(pageIndex, 1, nextPage)
+  return nextPage
+}
+
+function removeAnswerPage(pageId: number) {
+  const pageIndex = answerPages.value.findIndex((item) => item.id === pageId)
+  if (pageIndex < 0) return
+  answerPages.value.splice(pageIndex, 1)
+  activeAnswerIndex.value = answerPages.value.length ? Math.min(pageIndex, answerPages.value.length - 1) : -1
+}
+
+function applyQuickAnswerStreamEvent(pageId: number, event: QuickAnswerStreamEvent) {
+  if (event.type === 'error') {
+    throw new ApiRequestError(event.content || '快答生成失败，请稍后重试')
+  }
+
+  updateAnswerPage(pageId, (page) => {
+    page.isStreamingStarted = true
+
+    if (event.type === 'metadata') {
+      page.question = event.detectedQuestion || event.question || page.question
+      page.basis = buildAnswerBasis(event, page.basis)
+      page.matchedQuestion = event.matchedQuestion
+      page.matchedAnswer = event.matchedAnswer
+      page.similarityScore = typeof event.similarityScore === 'number' ? event.similarityScore : null
+      page.matchedResumeSnippets = Array.isArray(event.matchedResumeSnippets) ? event.matchedResumeSnippets : []
+      page.provider = event.provider || page.provider
+      return
+    }
+
+    if (event.type === 'delta') {
+      page.generatedAnswer += event.content || ''
+      page.provider = event.provider || page.provider
+      return
+    }
+
+    if (event.type === 'done') {
+      page.generatedAnswer = event.generatedAnswer || page.generatedAnswer
+      if (Array.isArray(event.answerPoints) && event.answerPoints.length) {
+        page.answerPoints = event.answerPoints
+      }
+      page.provider = event.provider || page.provider
+    }
+  })
 }
 
 async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
@@ -2662,22 +2798,33 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
     questions: [questionPayload],
     provider: 'deepseek',
   }
+  const answerPage = pushAnswerPage(createStreamingAnswerPage(target.text, source))
+  const answerPageId = answerPage.id
 
   try {
-    const data = await requestJson<unknown>(quickAnswerEndpoint, requestBody as unknown as Record<string, unknown>, true)
-    pushAnswerPage(normalizeAnswerPage(data, target.text, source))
+    await requestQuickAnswerStream(quickAnswerEndpoint, requestBody, (event) => {
+      applyQuickAnswerStreamEvent(answerPageId, event)
+    })
     showToast('回答建议已生成')
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 401) {
+      removeAnswerPage(answerPageId)
       handleUnauthorized()
       return
     }
     if (!(error instanceof TypeError)) {
+      if (!findAnswerPage(answerPageId)?.generatedAnswer) removeAnswerPage(answerPageId)
       showToast(error instanceof Error ? error.message : '快答生成失败，请稍后重试')
       return
     }
     window.setTimeout(() => {
-      pushAnswerPage(buildFallbackAnswer(target.text, source))
+      updateAnswerPage(answerPageId, (page) => {
+        Object.assign(page, {
+          ...buildFallbackAnswer(target.text, source),
+          id: answerPageId,
+          isStreamingStarted: true,
+        })
+      })
       showToast('后端未连接，已使用演示回答')
     }, 500)
   } finally {
@@ -3119,7 +3266,7 @@ onUnmounted(() => {
                 </button>
               </div>
 
-              <div v-if="isGenerating" class="answer-loading">
+              <div v-if="isGenerating && !currentAnswerPage?.isStreamingStarted" class="answer-loading">
                 <span class="spinner"></span>
                 正在生成本页回答...
               </div>
