@@ -248,6 +248,7 @@ const asrIdleCheckIntervalMs = 1000
 const activeMicLevelThreshold = 16
 const speechCommitPauseMs = 1200
 const transcriptPageSize = 5
+const quickAnswerRecentLineCount = 5
 const authEndpoints = {
   login: '/api/auth/login',
   sendLoginCode: '/api/auth/email-code/send',
@@ -408,7 +409,6 @@ let transcriptLoadVersion = 0
 const isLoggedIn = computed(() => Boolean(userEmail.value))
 const isInterviewPage = computed(() => activeTab.value === 'interview')
 const isMobileViewport = computed(() => viewportWidth.value <= 760)
-const selectedLine = computed(() => interviewLines.value.find((line) => line.id === selectedLineId.value) ?? null)
 const rawInterviewText = computed(() => interviewLines.value.map((line) => `${getLineSpeakerLabel(line)}：${line.text}`).join('\n'))
 const currentInterviewTitle = computed(() => activeInterviewSession.value?.title || sessionForm.title || '我的面试')
 const currentInterviewSubtitle = computed(() => {
@@ -2662,8 +2662,35 @@ function appendManualInterviewText() {
 
 function pickQuestionForQuickAnswer(line?: InterviewLine) {
   if (line) return line
-  if (selectedLine.value) return selectedLine.value
   return [...interviewLines.value].reverse().find((item) => isQuestionLike(item.text)) ?? interviewLines.value.at(-1) ?? null
+}
+
+function getRecentQuickAnswerLines() {
+  return interviewLines.value
+    .filter((item) => item.text.trim())
+    .slice(-quickAnswerRecentLineCount)
+}
+
+function getQuickAnswerCandidateText(line: InterviewLine) {
+  const speakerLabel = getLineSpeakerLabel(line)
+  return `${speakerLabel}：${line.text.trim()}`
+}
+
+function buildQuickAnswerContext(line?: InterviewLine) {
+  if (line) {
+    return {
+      target: line,
+      questions: [line.text.trim()],
+    }
+  }
+
+  const recentLines = getRecentQuickAnswerLines()
+  const target = [...recentLines].reverse().find((item) => isQuestionLike(item.text)) ?? recentLines.at(-1) ?? null
+
+  return {
+    target,
+    questions: recentLines.map(getQuickAnswerCandidateText),
+  }
 }
 
 function buildFallbackAnswer(question: string, source: QuickAnswerSource): AnswerPage {
@@ -2779,7 +2806,11 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
   if (!line) {
     commitManualDraft(false)
   }
-  const target = pickQuestionForQuickAnswer(line)
+  const { target, questions: quickAnswerQuestions } = buildQuickAnswerContext(line)
+  if (!quickAnswerQuestions.length) {
+    const fallbackTarget = pickQuestionForQuickAnswer(line)
+    if (fallbackTarget) quickAnswerQuestions.push(fallbackTarget.text.trim())
+  }
   if (!target) {
     showToast('当前没有可回答的问题')
     return
@@ -2792,9 +2823,8 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
     shortcutPulse.value = false
   }, 260)
 
-  const questionPayload = line ? target.text : (rawInterviewText.value || target.text)
   const requestBody: InterviewAnswerRequest = {
-    questions: [questionPayload],
+    questions: quickAnswerQuestions,
     provider: 'deepseek',
   }
   const answerPage = pushAnswerPage(createStreamingAnswerPage(target.text, source))
