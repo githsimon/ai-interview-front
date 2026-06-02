@@ -9,6 +9,7 @@ type QuickAnswerSource = 'shortcut' | 'sentence' | 'button'
 type AsrStatus = 'idle' | 'connecting' | 'authenticating' | 'ready' | 'live' | 'stopping' | 'error' | 'closed'
 type MicMonitorState = 'idle' | 'requesting' | 'active' | 'denied' | 'unsupported'
 type InterviewSessionStatus = 'created' | 'in_progress' | 'completed' | string
+type PaymentOrderStatus = 'PENDING' | 'PAID' | 'CLOSED' | 'EXPIRED' | 'FAILED' | string
 interface UploadedFile {
   name: string
   uploadedAt: string
@@ -82,6 +83,32 @@ interface AuthResponseData {
   jwt?: string
 }
 
+interface AsrQuota {
+  balanceSeconds: number
+  balanceMinutes: number
+  totalGrantedSeconds: number
+  totalUsedSeconds: number
+}
+
+interface RechargePackage {
+  packageId: string
+  name: string
+  priceCents: number
+  grantSeconds: number
+  description: string
+}
+
+interface PaymentOrder {
+  orderId: string
+  status: PaymentOrderStatus
+  amountCents: number
+  grantSeconds: number
+  qrCodeUrl?: string
+  qrCodeContent?: string
+  expiresAt?: string | null
+  quota?: AsrQuota
+}
+
 interface ResumeInfo {
   id: number
   fileName?: string | null
@@ -139,8 +166,10 @@ interface AsrClientMessage {
   interviewSessionId?: number | string
 }
 
+type AsrServerMessageType = 'AUTH_OK' | 'AUTH_FAILED' | 'READY' | 'PARTIAL' | 'FINAL' | 'ERROR' | 'CLOSED'
+
 interface AsrServerMessage {
-  type?: 'AUTH_OK' | 'AUTH_FAILED' | 'READY' | 'PARTIAL' | 'FINAL' | 'ERROR' | 'CLOSED'
+  type?: AsrServerMessageType | string
   text?: string
   finalResult?: boolean
   requestId?: string
@@ -244,6 +273,10 @@ const interviewAnswerPagesStoragePrefix = 'miaoshangan_interview_answer_pages'
 const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
+const asrQuotaEndpoint = '/api/asr/quota/me'
+const asrPackagesEndpoint = '/api/asr/packages'
+const asrMinStartSeconds = 60
+const asrInsufficientBalanceMessage = 'ASR 时长余额不足'
 const asrStopGraceMs = 3000
 const asrIdleTimeoutMs = 30000
 const asrIdleCheckIntervalMs = 1000
@@ -280,7 +313,28 @@ const knowledgeEndpoints = {
   deleteItem: (id: number) => `/api/knowledge/items/${encodeURIComponent(String(id))}`,
 }
 
+const paymentEndpoints = {
+  createAsrOrder: '/api/payments/asr-orders',
+  asrOrder: (orderId: string | number) => `/api/payments/asr-orders/${encodeURIComponent(String(orderId))}`,
+}
+
 const quickAnswerEndpoint = '/api/quick-answer/stream'
+const defaultRechargePackages: RechargePackage[] = [
+  {
+    packageId: 'asr_60m_2990',
+    name: '60 分钟套餐',
+    priceCents: 2990,
+    grantSeconds: 60 * 60,
+    description: '适合近期 1-2 场模拟面试使用',
+  },
+  {
+    packageId: 'asr_180m_5990',
+    name: '3 小时套餐',
+    priceCents: 5990,
+    grantSeconds: 3 * 60 * 60,
+    description: '适合集中练习和多轮面试准备',
+  },
+]
 
 interface ApiPayload {
   code?: number | string
@@ -322,12 +376,23 @@ const sessionForm = reactive({
 
 const userEmail = ref('')
 const authToken = ref('')
+const asrQuota = ref<AsrQuota | null>(null)
+const isAsrQuotaLoading = ref(false)
+const asrQuotaError = ref('')
 const loginError = ref('')
 const isLoginSubmitting = ref(false)
 const isCodeSending = ref(false)
 const codeCountdown = ref(0)
 let codeTimer = 0
 const activeTab = ref<WorkspaceTab>('resume')
+const isRechargePage = ref(false)
+const rechargeReturnPath = ref('/')
+const rechargePackages = ref<RechargePackage[]>(defaultRechargePackages)
+const isRechargePackagesLoading = ref(false)
+const rechargeError = ref('')
+const selectedRechargePackageId = ref('')
+const activePaymentOrder = ref<PaymentOrder | null>(null)
+const isPaymentOrderCreating = ref(false)
 const isSidebarOpen = ref(false)
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
@@ -409,14 +474,25 @@ let asrIdleTimer = 0
 let asrStartVersion = 0
 let asrConnectStartedAt = 0
 let asrSocket: WebSocket | null = null
+let paymentOrderPollTimer = 0
+let toastTimer = 0
 const lastAsrFinalCompactBySpeaker = new Map<string, string>()
 let speechCommitTimer = 0
 let transcriptLoadVersion = 0
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
 const hasAuthToken = computed(() => Boolean(authToken.value || getStoredAuthToken()))
-const isInterviewPage = computed(() => activeTab.value === 'interview')
+const isInterviewPage = computed(() => !isRechargePage.value && activeTab.value === 'interview')
 const isMobileViewport = computed(() => viewportWidth.value <= 760)
+const asrBalanceLabel = computed(() => {
+  if (isAsrQuotaLoading.value && !asrQuota.value) return '查询中'
+  if (!asrQuota.value || asrQuota.value.balanceSeconds < asrMinStartSeconds) return '充值'
+  return `剩余 ${asrQuota.value.balanceMinutes} 分钟`
+})
+const asrBalanceTitle = computed(() => {
+  if (!asrQuota.value) return asrQuotaError.value || '点击查看充值套餐'
+  return `剩余 ${asrQuota.value.balanceSeconds} 秒，累计使用 ${asrQuota.value.totalUsedSeconds} 秒`
+})
 const rawInterviewText = computed(() => interviewLines.value.map((line) => `${getLineSpeakerLabel(line)}：${line.text}`).join('\n'))
 const currentInterviewTitle = computed(() => activeInterviewSession.value?.title || sessionForm.title || '我的面试')
 const currentInterviewSubtitle = computed(() => {
@@ -494,11 +570,24 @@ const progressItems = computed(() => [
   { label: '上传题库', done: Boolean(questionBank.value) || knowledgeItems.value.length > 0 },
   { label: '创建面试', done: sessionState.value !== 'draft' || interviewSessions.value.length > 0 },
 ])
+const activeRechargePackage = computed(() => rechargePackages.value.find((item) => item.packageId === selectedRechargePackageId.value) ?? null)
+const paymentOrderStatusText = computed(() => {
+  const status = activePaymentOrder.value?.status
+  if (!status) return '点击生成二维码'
+  if (status === 'PENDING') return '等待扫码支付'
+  if (status === 'PAID') return '支付成功'
+  if (status === 'EXPIRED') return '订单已过期'
+  if (status === 'CLOSED') return '订单已关闭'
+  if (status === 'FAILED') return '支付失败'
+  return String(status)
+})
 
 function showToast(message: string) {
+  window.clearTimeout(toastTimer)
   toast.value = message
-  window.setTimeout(() => {
+  toastTimer = window.setTimeout(() => {
     if (toast.value === message) toast.value = ''
+    toastTimer = 0
   }, 2400)
 }
 
@@ -759,6 +848,64 @@ function normalizeStringList(value: unknown) {
     .filter(Boolean)
 }
 
+function normalizeAsrQuota(data: unknown): AsrQuota | null {
+  if (!data || typeof data !== 'object') return null
+  const quota = data as Partial<AsrQuota>
+  const balanceSeconds = normalizePositiveInteger(quota.balanceSeconds)
+  return {
+    balanceSeconds,
+    balanceMinutes: normalizePositiveInteger(quota.balanceMinutes, Math.ceil(balanceSeconds / asrMinStartSeconds)),
+    totalGrantedSeconds: normalizePositiveInteger(quota.totalGrantedSeconds),
+    totalUsedSeconds: normalizePositiveInteger(quota.totalUsedSeconds),
+  }
+}
+
+function normalizeRechargePackage(data: unknown): RechargePackage | null {
+  if (!data || typeof data !== 'object') return null
+  const item = data as Partial<RechargePackage>
+  const packageId = String(item.packageId || '').trim()
+  if (!packageId) return null
+  const grantSeconds = normalizePositiveInteger(item.grantSeconds)
+  const priceCents = normalizePositiveInteger(item.priceCents)
+  return {
+    packageId,
+    name: String(item.name || `${formatDurationMinutes(grantSeconds)} 套餐`),
+    priceCents,
+    grantSeconds,
+    description: String(item.description || ''),
+  }
+}
+
+function normalizeRechargePackages(data: unknown) {
+  const payload = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object' && Array.isArray((data as { items?: unknown[] }).items)
+      ? (data as { items: unknown[] }).items
+      : []
+  const packages = payload
+    .map(normalizeRechargePackage)
+    .filter((item): item is RechargePackage => Boolean(item))
+  return packages.length ? packages : defaultRechargePackages
+}
+
+function normalizePaymentOrder(data: unknown): PaymentOrder | null {
+  if (!data || typeof data !== 'object') return null
+  const order = data as Partial<PaymentOrder>
+  const orderId = String(order.orderId || '').trim()
+  if (!orderId) return null
+  const quota = normalizeAsrQuota(order.quota)
+  return {
+    orderId,
+    status: order.status || 'PENDING',
+    amountCents: normalizePositiveInteger(order.amountCents),
+    grantSeconds: normalizePositiveInteger(order.grantSeconds),
+    qrCodeUrl: order.qrCodeUrl ? String(order.qrCodeUrl) : undefined,
+    qrCodeContent: order.qrCodeContent ? String(order.qrCodeContent) : undefined,
+    expiresAt: order.expiresAt ?? null,
+    quota: quota ?? undefined,
+  }
+}
+
 function normalizeCachedResumeSnippets(value: unknown): ResumeSnippet[] {
   if (!Array.isArray(value)) return []
   return value
@@ -775,6 +922,128 @@ function normalizeCachedResumeSnippets(value: unknown): ResumeSnippet[] {
       return normalizedSnippet
     })
     .filter((item): item is ResumeSnippet => Boolean(item))
+}
+
+function formatPrice(priceCents: number) {
+  return (priceCents / 100).toFixed(1).replace(/\.0$/, '')
+}
+
+function formatDurationMinutes(seconds: number) {
+  if (seconds >= 60 * 60) {
+    const hours = seconds / (60 * 60)
+    return Number.isInteger(hours) ? `${hours} 小时` : `${Math.round(seconds / 60)} 分钟`
+  }
+  return `${Math.ceil(seconds / 60)} 分钟`
+}
+
+async function loadAsrQuota(options: { silent?: boolean } = {}) {
+  if (!isLoggedIn.value) return null
+  if (!options.silent) isAsrQuotaLoading.value = true
+  asrQuotaError.value = ''
+  try {
+    const response = await requestApi<unknown>(asrQuotaEndpoint, { method: 'GET', auth: true })
+    const quota = normalizeAsrQuota(getApiData(response))
+    if (!quota) throw new Error('后端返回的时长数据不完整')
+    asrQuota.value = quota
+    return quota
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return null
+    }
+    asrQuotaError.value = error instanceof Error ? error.message : '剩余时长查询失败'
+    if (!options.silent) showToast(asrQuotaError.value)
+    return null
+  } finally {
+    if (!options.silent) isAsrQuotaLoading.value = false
+  }
+}
+
+async function loadRechargePackages() {
+  if (!isLoggedIn.value) return
+  isRechargePackagesLoading.value = true
+  rechargeError.value = ''
+  try {
+    const response = await requestApi<unknown>(asrPackagesEndpoint, { method: 'GET', auth: true })
+    rechargePackages.value = normalizeRechargePackages(getApiData(response))
+  } catch (error) {
+    rechargePackages.value = defaultRechargePackages
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    rechargeError.value = '套餐接口待后端接入，当前展示默认套餐'
+  } finally {
+    isRechargePackagesLoading.value = false
+  }
+}
+
+function clearPaymentOrderPoll() {
+  window.clearInterval(paymentOrderPollTimer)
+  paymentOrderPollTimer = 0
+}
+
+function isTerminalPaymentStatus(status?: PaymentOrderStatus) {
+  return status === 'PAID' || status === 'CLOSED' || status === 'EXPIRED' || status === 'FAILED'
+}
+
+async function loadPaymentOrder(orderId: string) {
+  const response = await requestApi<unknown>(paymentEndpoints.asrOrder(orderId), { method: 'GET', auth: true })
+  const order = normalizePaymentOrder(getApiData(response))
+  if (!order) throw new Error('后端返回的订单数据不完整')
+  activePaymentOrder.value = order
+  if (order.quota) asrQuota.value = order.quota
+  if (order.status === 'PAID') {
+    clearPaymentOrderPoll()
+    await loadAsrQuota({ silent: true })
+    showToast('充值成功，时长已到账')
+    closeRechargePage()
+  } else if (isTerminalPaymentStatus(order.status)) {
+    clearPaymentOrderPoll()
+  }
+}
+
+function startPaymentOrderPoll(orderId: string) {
+  clearPaymentOrderPoll()
+  paymentOrderPollTimer = window.setInterval(() => {
+    void loadPaymentOrder(orderId).catch((error) => {
+      rechargeError.value = error instanceof Error ? error.message : '支付状态查询失败'
+    })
+  }, 2500)
+}
+
+async function createPaymentOrder(item: RechargePackage) {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
+  selectedRechargePackageId.value = item.packageId
+  isPaymentOrderCreating.value = true
+  rechargeError.value = ''
+  activePaymentOrder.value = null
+  clearPaymentOrderPoll()
+  try {
+    const response = await requestJson<unknown>(paymentEndpoints.createAsrOrder, { packageId: item.packageId }, true)
+    const order = normalizePaymentOrder(getApiData(response))
+    if (!order) throw new Error('后端返回的订单数据不完整')
+    activePaymentOrder.value = order
+    if (order.status === 'PAID') {
+      await loadAsrQuota({ silent: true })
+      showToast('充值成功，时长已到账')
+      closeRechargePage()
+      return
+    }
+    startPaymentOrderPoll(order.orderId)
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    rechargeError.value = error instanceof Error ? error.message : '支付接口待后端接入，请稍后再试'
+    showToast(rechargeError.value)
+  } finally {
+    isPaymentOrderCreating.value = false
+  }
 }
 
 function isAnswerPageCacheable(page: AnswerPage) {
@@ -897,8 +1166,15 @@ function restoreLogin() {
 
 function logout() {
   stopAsrStream(false)
+  clearPaymentOrderPoll()
   userEmail.value = ''
   authToken.value = ''
+  asrQuota.value = null
+  asrQuotaError.value = ''
+  isRechargePage.value = false
+  rechargeReturnPath.value = '/'
+  activePaymentOrder.value = null
+  selectedRechargePackageId.value = ''
   isSidebarOpen.value = false
   activeTab.value = 'resume'
   resume.value = null
@@ -950,6 +1226,10 @@ async function login() {
     const token = getAuthTokenFromLoginResponse(data)
     if (!token) throw new ApiRequestError('登录响应缺少登录凭证，请稍后重试')
     persistLogin(loginForm.email, token)
+    if (window.location.pathname === '/recharge') {
+      isRechargePage.value = true
+      void prepareRechargePage()
+    }
     void loadWorkspaceData()
     showToast('登录成功，已进入工作台')
   } catch (error) {
@@ -1116,10 +1396,16 @@ async function loadWorkspaceData() {
   await Promise.all([
     loadCurrentResume(),
     loadKnowledgeItems(0),
+    loadAsrQuota({ silent: true }),
   ])
 }
 
 function openTab(tab: WorkspaceTab) {
+  if (isRechargePage.value) {
+    isRechargePage.value = false
+    clearPaymentOrderPoll()
+    if (window.location.pathname === '/recharge') window.history.pushState({}, '', '/')
+  }
   if (tab === 'interview') {
     enterInterviewPage()
     return
@@ -1130,10 +1416,13 @@ function openTab(tab: WorkspaceTab) {
   if (tab === 'session') {
     clearInterviewRoute()
     void loadInterviewSessions()
+    void loadAsrQuota({ silent: true })
   } else if (tab === 'resume') {
     void loadCurrentResume()
+    void loadAsrQuota({ silent: true })
   } else if (tab === 'knowledge') {
     void loadKnowledgeItems(0)
+    void loadAsrQuota({ silent: true })
   }
 }
 
@@ -1782,7 +2071,7 @@ function pushInterviewRoute(sessionId: string | number) {
 }
 
 function clearInterviewRoute() {
-  if (window.location.pathname.startsWith('/interviews/')) {
+  if (window.location.pathname.startsWith('/interviews/') || window.location.pathname === '/recharge') {
     window.history.pushState({}, '', '/')
   }
 }
@@ -2249,8 +2538,10 @@ function enterInterviewPage() {
     showToast('请先完成邮箱登录')
     return
   }
+  void loadAsrQuota({ silent: true })
   if (activeInterviewSession.value) {
     activeTab.value = 'interview'
+    isRechargePage.value = false
     isSidebarOpen.value = false
     pushInterviewRoute(activeInterviewSession.value.id)
     syncInterviewModeWithViewport()
@@ -2261,6 +2552,49 @@ function enterInterviewPage() {
   clearInterviewRoute()
   void loadInterviewSessions()
   showToast('请先选择或新建一场面试')
+}
+
+function getCurrentAppPath() {
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`
+}
+
+function openRechargePage(returnPath = getCurrentAppPath()) {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
+  if (returnPath && returnPath !== '/recharge') rechargeReturnPath.value = returnPath
+  isRechargePage.value = true
+  isSidebarOpen.value = false
+  clearPaymentOrderPoll()
+  activePaymentOrder.value = null
+  selectedRechargePackageId.value = ''
+  if (window.location.pathname !== '/recharge') {
+    window.history.pushState({}, '', '/recharge')
+  }
+  void prepareRechargePage()
+}
+
+function closeRechargePage() {
+  clearPaymentOrderPoll()
+  isRechargePage.value = false
+  activePaymentOrder.value = null
+  selectedRechargePackageId.value = ''
+  const targetPath = rechargeReturnPath.value && rechargeReturnPath.value !== '/recharge'
+    ? rechargeReturnPath.value
+    : '/'
+  if (window.location.pathname !== targetPath) {
+    window.history.pushState({}, '', targetPath)
+  }
+  applyCurrentRoute()
+}
+
+async function prepareRechargePage() {
+  if (!isLoggedIn.value) return
+  await Promise.all([
+    loadAsrQuota({ silent: true }),
+    loadRechargePackages(),
+  ])
 }
 
 function syncInterviewModeWithViewport() {
@@ -2413,7 +2747,8 @@ function downsampleBuffer(input: Float32Array, inputSampleRate: number) {
 function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
   const speakerInfo = getSpeakerInfo(message)
   const protocolSegments = Array.isArray(message.segments) ? getAsrSegmentsFromMessage(message) : []
-  switch (message.type) {
+  const messageType = normalizeAsrServerMessageType(message.type)
+  switch (messageType) {
     case 'AUTH_OK':
       asrStatus.value = 'ready'
       if (!sendAsrCommand({ command: 'START', requestId: interviewSessionId.value }, socket)) {
@@ -2445,10 +2780,11 @@ function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
       return
     case 'AUTH_FAILED':
     case 'ERROR':
-      stopAsrStream(false)
-      asrStatus.value = 'error'
-      asrError.value = message.message || '实时听写异常，请重新开始'
-      showToast(asrError.value)
+      if (message.message === asrInsufficientBalanceMessage) {
+        handleAsrInsufficientBalance()
+        return
+      }
+      handleAsrFailure(message.message || '实时听写异常，请重新开始', socket)
       return
     case 'CLOSED':
       asrStatus.value = 'closed'
@@ -2461,10 +2797,31 @@ function handleAsrServerMessage(message: AsrServerMessage, socket = asrSocket) {
   }
 }
 
+function normalizeAsrServerMessageType(type: AsrServerMessage['type']) {
+  return String(type || '').trim().toUpperCase() as AsrServerMessageType | ''
+}
+
+function handleAsrFailure(message: string, socket = asrSocket) {
+  asrStatus.value = 'error'
+  asrError.value = message
+  showToast(asrError.value)
+  clearAsrIdleTimer()
+  clearSpeechPendingPreview()
+  stopMicMonitor()
+  isListening.value = false
+  closeAsrSocket(socket)
+  if (isLoggedIn.value) void loadAsrQuota({ silent: true })
+}
+
 function closeAsrSocket(socket = asrSocket) {
   if (!socket) return
   if (asrSocket === socket) asrSocket = null
   if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close()
+}
+
+function handleAsrInsufficientBalance() {
+  handleAsrFailure('ASR 时长余额不足，请先充值')
+  openRechargePage()
 }
 
 function applyAsrPartial(text: string, speakerInfo: SpeechSpeakerInfo) {
@@ -2643,12 +3000,13 @@ async function startAsrSocket(token: string) {
         hasText: Boolean(message.text),
         segmentCount: message.segments?.length ?? 0,
         finalResult: Boolean(message.finalResult),
-      }, message.type === 'ERROR' || message.type === 'AUTH_FAILED' ? 'error' : 'info', socket)
+      }, normalizeAsrServerMessageType(message.type) === 'ERROR' || normalizeAsrServerMessageType(message.type) === 'AUTH_FAILED' ? 'error' : 'info', socket)
       handleAsrServerMessage(message, socket)
-      if ((message.type === 'AUTH_OK' || message.type === 'READY') && asrStatus.value === 'live' && !isSettled) {
+      const messageType = normalizeAsrServerMessageType(message.type)
+      if ((messageType === 'AUTH_OK' || messageType === 'READY') && asrStatus.value === 'live' && !isSettled) {
         settleReady()
       }
-      if ((message.type === 'AUTH_FAILED' || message.type === 'ERROR') && !isSettled) {
+      if ((messageType === 'AUTH_FAILED' || messageType === 'ERROR') && !isSettled) {
         failStartup(message.message || '实时听写异常，请重新开始')
       }
     }
@@ -2696,6 +3054,13 @@ async function toggleListening() {
 
   isSpeechStarting.value = true
   try {
+    const quota = await loadAsrQuota({ silent: true })
+    if (!quota) throw new Error(asrQuotaError.value || '剩余时长查询失败，请稍后重试')
+    if (quota.balanceSeconds < asrMinStartSeconds) {
+      showToast('ASR 时长余额不足，请先充值')
+      openRechargePage()
+      return
+    }
     clearSpeechPendingPreview()
     resetAsrSegmentState()
     await startAsrSocket(token)
@@ -2742,6 +3107,7 @@ function stopAsrStream(sendStop: boolean) {
     closeAsrSocket()
     if (asrStatus.value !== 'error') asrStatus.value = 'idle'
   }
+  if (isLoggedIn.value) void loadAsrQuota({ silent: true })
 }
 
 function selectLine(line: InterviewLine) {
@@ -3032,13 +3398,34 @@ function getSessionIdFromPath() {
   return match ? decodeURIComponent(match[1]) : ''
 }
 
-function handlePopState() {
+function applyCurrentRoute() {
+  if (window.location.pathname === '/recharge') {
+    if (!isLoggedIn.value) {
+      isRechargePage.value = false
+      showToast('请先完成邮箱登录')
+      return
+    }
+    isRechargePage.value = true
+    isSidebarOpen.value = false
+    void prepareRechargePage()
+    return
+  }
+  if (isRechargePage.value) {
+    isRechargePage.value = false
+    clearPaymentOrderPoll()
+    activePaymentOrder.value = null
+    selectedRechargePackageId.value = ''
+  }
   const routeSessionId = getSessionIdFromPath()
   if (routeSessionId) {
     void loadInterviewDetail(routeSessionId)
     return
   }
   if (isInterviewPage.value) activeTab.value = 'session'
+}
+
+function handlePopState() {
+  applyCurrentRoute()
 }
 
 watch(() => loginForm.email, (email) => {
@@ -3054,13 +3441,12 @@ watch([interviewLines, speechInterimText, isInterviewPage], () => {
 onMounted(() => {
   restoreLogin()
   viewportWidth.value = window.innerWidth
-  const routeSessionId = getSessionIdFromPath()
-  if (isLoggedIn.value && routeSessionId) {
-    void loadInterviewDetail(routeSessionId)
-    void loadWorkspaceData()
-  } else if (isLoggedIn.value) {
+  if (isLoggedIn.value) {
+    applyCurrentRoute()
     void loadInterviewSessions()
     void loadWorkspaceData()
+  } else if (window.location.pathname === '/recharge' || getSessionIdFromPath()) {
+    showToast('请先完成邮箱登录')
   }
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('resize', handleResize)
@@ -3071,6 +3457,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
   window.removeEventListener('popstate', handlePopState)
   window.clearInterval(codeTimer)
+  window.clearTimeout(toastTimer)
+  clearPaymentOrderPoll()
   stopAsrStream(false)
 })
 </script>
@@ -3129,6 +3517,76 @@ onUnmounted(() => {
       </form>
     </section>
 
+    <section v-else-if="isRechargePage" class="recharge-view">
+      <header class="recharge-topbar">
+        <button class="room-back" type="button" aria-label="返回工作台" @click="closeRechargePage">‹</button>
+        <div class="brand-logo">
+          <span class="logo-mark">秒上岸</span>
+        </div>
+        <div class="user-chip">
+          <div class="user-chip-main">
+            <span>{{ userEmail }}</span>
+            <button type="button" :title="asrBalanceTitle" @click="loadAsrQuota()">
+              {{ asrBalanceLabel }}
+            </button>
+          </div>
+          <button type="button" @click="logout">退出</button>
+        </div>
+      </header>
+
+      <main class="recharge-main">
+        <section class="recharge-hero">
+          <span class="eyebrow">ASR 实时听写时长</span>
+          <h1>充值</h1>
+          <p>{{ asrQuota?.balanceSeconds && asrQuota.balanceSeconds >= asrMinStartSeconds ? `当前剩余 ${asrQuota.balanceMinutes} 分钟` : '余额不足时请先购买时长，再开始实时识别。' }}</p>
+        </section>
+
+        <section class="recharge-packages" aria-label="充值套餐">
+          <article
+            v-for="item in rechargePackages"
+            :key="item.packageId"
+            :class="['recharge-package', { active: selectedRechargePackageId === item.packageId }]"
+          >
+            <div>
+              <strong>{{ item.name }}</strong>
+              <span>{{ formatDurationMinutes(item.grantSeconds) }}</span>
+            </div>
+            <p>{{ item.description }}</p>
+            <div class="package-price">
+              <small>¥</small>{{ formatPrice(item.priceCents) }}
+            </div>
+            <button
+              class="primary-button"
+              type="button"
+              :disabled="isPaymentOrderCreating"
+              @click="createPaymentOrder(item)"
+            >
+              {{ isPaymentOrderCreating && selectedRechargePackageId === item.packageId ? '生成中...' : '扫码购买' }}
+            </button>
+          </article>
+        </section>
+
+        <section class="payment-panel">
+          <div class="payment-heading">
+            <strong>{{ activeRechargePackage?.name || '选择套餐后生成二维码' }}</strong>
+            <span>{{ paymentOrderStatusText }}</span>
+          </div>
+          <div v-if="activePaymentOrder?.qrCodeUrl" class="qr-box">
+            <img :src="activePaymentOrder.qrCodeUrl" alt="支付二维码" />
+            <p>扫码支付成功后，页面会自动刷新余额并返回。</p>
+          </div>
+          <div v-else-if="activePaymentOrder?.qrCodeContent" class="qr-box qr-content-box">
+            <code>{{ activePaymentOrder.qrCodeContent }}</code>
+            <p>后端已返回二维码内容；建议后端改为返回可直接展示的二维码图片 URL。</p>
+          </div>
+          <div v-else class="payment-empty">
+            <strong>{{ rechargeError || (isRechargePackagesLoading ? '正在加载套餐...' : '支付接口待接入') }}</strong>
+            <p>后端补齐动态下单接口后，这里会展示对应套餐二维码并轮询支付状态。</p>
+          </div>
+        </section>
+      </main>
+    </section>
+
     <section v-else class="workspace" :class="{ 'interview-workspace': isInterviewPage }">
       <header v-if="!isInterviewPage" class="topbar">
         <button class="menu-button" type="button" :aria-expanded="isSidebarOpen" aria-controls="workspace-sidebar" @click="toggleSidebar">
@@ -3143,8 +3601,13 @@ onUnmounted(() => {
           <button class="nav-link" :class="{ active: activeTab === 'session' || activeTab === 'interview' }" type="button" @click="openTab('session')">我的面试</button>
         </div>
         <div class="user-chip">
-          <span>{{ userEmail }}</span>
-          <button @click="logout">退出</button>
+          <div class="user-chip-main">
+            <span>{{ userEmail }}</span>
+            <button type="button" :title="asrBalanceTitle" @click="openRechargePage()">
+              {{ asrBalanceLabel }}
+            </button>
+          </div>
+          <button type="button" @click="logout">退出</button>
         </div>
       </header>
 
