@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QRCode from 'qrcode'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 type UploadKind = 'resume' | 'questionBank'
@@ -274,7 +275,6 @@ const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
 const asrQuotaEndpoint = '/api/asr/quota/me'
-const asrPackagesEndpoint = '/api/asr/packages'
 const asrMinStartSeconds = 60
 const asrInsufficientBalanceMessage = 'ASR 时长余额不足'
 const asrStopGraceMs = 3000
@@ -388,11 +388,12 @@ const activeTab = ref<WorkspaceTab>('resume')
 const isRechargePage = ref(false)
 const rechargeReturnPath = ref('/')
 const rechargePackages = ref<RechargePackage[]>(defaultRechargePackages)
-const isRechargePackagesLoading = ref(false)
 const rechargeError = ref('')
 const selectedRechargePackageId = ref('')
 const activePaymentOrder = ref<PaymentOrder | null>(null)
+const paymentOrderCache = ref<Record<string, PaymentOrder>>({})
 const isPaymentOrderCreating = ref(false)
+const isPackageQrFlipped = ref(false)
 const isSidebarOpen = ref(false)
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
@@ -570,17 +571,27 @@ const progressItems = computed(() => [
   { label: '上传题库', done: Boolean(questionBank.value) || knowledgeItems.value.length > 0 },
   { label: '创建面试', done: sessionState.value !== 'draft' || interviewSessions.value.length > 0 },
 ])
-const activeRechargePackage = computed(() => rechargePackages.value.find((item) => item.packageId === selectedRechargePackageId.value) ?? null)
-const paymentOrderStatusText = computed(() => {
-  const status = activePaymentOrder.value?.status
-  if (!status) return '点击生成二维码'
-  if (status === 'PENDING') return '等待扫码支付'
-  if (status === 'PAID') return '支付成功'
-  if (status === 'EXPIRED') return '订单已过期'
-  if (status === 'CLOSED') return '订单已关闭'
-  if (status === 'FAILED') return '支付失败'
-  return String(status)
-})
+function isPackagePaymentTarget(packageId: string) {
+  return selectedRechargePackageId.value === packageId && Boolean(activePaymentOrder.value)
+}
+
+function isPackageFlippedToQr(packageId: string) {
+  if (!isPackagePaymentTarget(packageId) || !isPackageQrFlipped.value) return false
+  const order = activePaymentOrder.value
+  return Boolean(order?.qrCodeUrl || order?.qrCodeContent)
+}
+
+function flipPackageToInfo() {
+  isPackageQrFlipped.value = false
+}
+
+function flipPackageToQr() {
+  const order = activePaymentOrder.value
+  if (order?.qrCodeUrl || order?.qrCodeContent) {
+    isPackageQrFlipped.value = true
+  }
+}
+
 
 function showToast(message: string) {
   window.clearTimeout(toastTimer)
@@ -860,48 +871,63 @@ function normalizeAsrQuota(data: unknown): AsrQuota | null {
   }
 }
 
-function normalizeRechargePackage(data: unknown): RechargePackage | null {
-  if (!data || typeof data !== 'object') return null
-  const item = data as Partial<RechargePackage>
-  const packageId = String(item.packageId || '').trim()
-  if (!packageId) return null
-  const grantSeconds = normalizePositiveInteger(item.grantSeconds)
-  const priceCents = normalizePositiveInteger(item.priceCents)
-  return {
-    packageId,
-    name: String(item.name || `${formatDurationMinutes(grantSeconds)} 套餐`),
-    priceCents,
-    grantSeconds,
-    description: String(item.description || ''),
+
+function normalizePaymentOrderStatus(status: unknown): PaymentOrderStatus {
+  const raw = String(status || 'pending').trim().toLowerCase()
+  switch (raw) {
+    case 'paid':
+      return 'PAID'
+    case 'closed':
+      return 'CLOSED'
+    case 'expired':
+      return 'EXPIRED'
+    case 'failed':
+      return 'FAILED'
+    case 'pending':
+    case 'created':
+      return 'PENDING'
+    default:
+      return raw ? raw.toUpperCase() : 'PENDING'
   }
 }
 
-function normalizeRechargePackages(data: unknown) {
-  const payload = Array.isArray(data)
-    ? data
-    : data && typeof data === 'object' && Array.isArray((data as { items?: unknown[] }).items)
-      ? (data as { items: unknown[] }).items
-      : []
-  const packages = payload
-    .map(normalizeRechargePackage)
-    .filter((item): item is RechargePackage => Boolean(item))
-  return packages.length ? packages : defaultRechargePackages
+function getPaymentCodeUrl(data: unknown): string {
+  if (!data || typeof data !== 'object') return ''
+  const record = data as Record<string, unknown>
+  return String(record.codeUrl || record.qrCodeContent || '').trim()
+}
+
+async function attachQrCodeToPaymentOrder(order: PaymentOrder, raw: unknown): Promise<PaymentOrder> {
+  if (order.qrCodeUrl) return order
+  const codeUrl = getPaymentCodeUrl(raw) || order.qrCodeContent || ''
+  if (!codeUrl) return order
+  try {
+    const qrCodeUrl = await QRCode.toDataURL(codeUrl, {
+      errorCorrectionLevel: 'M',
+      margin: 1,
+      width: 240,
+    })
+    return { ...order, qrCodeUrl, qrCodeContent: codeUrl }
+  } catch {
+    return { ...order, qrCodeContent: codeUrl }
+  }
 }
 
 function normalizePaymentOrder(data: unknown): PaymentOrder | null {
   if (!data || typeof data !== 'object') return null
-  const order = data as Partial<PaymentOrder>
+  const order = data as Record<string, unknown>
   const orderId = String(order.orderId || '').trim()
   if (!orderId) return null
   const quota = normalizeAsrQuota(order.quota)
+  const codeUrl = getPaymentCodeUrl(order)
   return {
     orderId,
-    status: order.status || 'PENDING',
-    amountCents: normalizePositiveInteger(order.amountCents),
-    grantSeconds: normalizePositiveInteger(order.grantSeconds),
+    status: normalizePaymentOrderStatus(order.status),
+    amountCents: normalizePositiveInteger(order.amountCents ?? order.amountFen),
+    grantSeconds: normalizePositiveInteger(order.grantSeconds ?? order.quotaSeconds),
     qrCodeUrl: order.qrCodeUrl ? String(order.qrCodeUrl) : undefined,
-    qrCodeContent: order.qrCodeContent ? String(order.qrCodeContent) : undefined,
-    expiresAt: order.expiresAt ?? null,
+    qrCodeContent: codeUrl || undefined,
+    expiresAt: (order.expiresAt as string | null | undefined) ?? null,
     quota: quota ?? undefined,
   }
 }
@@ -928,13 +954,6 @@ function formatPrice(priceCents: number) {
   return (priceCents / 100).toFixed(1).replace(/\.0$/, '')
 }
 
-function formatDurationMinutes(seconds: number) {
-  if (seconds >= 60 * 60) {
-    const hours = seconds / (60 * 60)
-    return Number.isInteger(hours) ? `${hours} 小时` : `${Math.round(seconds / 60)} 分钟`
-  }
-  return `${Math.ceil(seconds / 60)} 分钟`
-}
 
 async function loadAsrQuota(options: { silent?: boolean } = {}) {
   if (!isLoggedIn.value) return null
@@ -959,24 +978,6 @@ async function loadAsrQuota(options: { silent?: boolean } = {}) {
   }
 }
 
-async function loadRechargePackages() {
-  if (!isLoggedIn.value) return
-  isRechargePackagesLoading.value = true
-  rechargeError.value = ''
-  try {
-    const response = await requestApi<unknown>(asrPackagesEndpoint, { method: 'GET', auth: true })
-    rechargePackages.value = normalizeRechargePackages(getApiData(response))
-  } catch (error) {
-    rechargePackages.value = defaultRechargePackages
-    if (error instanceof ApiRequestError && error.status === 401) {
-      handleUnauthorized()
-      return
-    }
-    rechargeError.value = '套餐接口待后端接入，当前展示默认套餐'
-  } finally {
-    isRechargePackagesLoading.value = false
-  }
-}
 
 function clearPaymentOrderPoll() {
   window.clearInterval(paymentOrderPollTimer)
@@ -987,11 +988,47 @@ function isTerminalPaymentStatus(status?: PaymentOrderStatus) {
   return status === 'PAID' || status === 'CLOSED' || status === 'EXPIRED' || status === 'FAILED'
 }
 
+function isReusablePaymentOrder(order: PaymentOrder | null | undefined) {
+  if (!order) return false
+  if (isTerminalPaymentStatus(order.status)) return false
+  return Boolean(order.qrCodeUrl || order.qrCodeContent)
+}
+
+function getCachedPaymentOrder(packageId: string) {
+  const order = paymentOrderCache.value[packageId]
+  return isReusablePaymentOrder(order) ? order : null
+}
+
+function setCachedPaymentOrder(packageId: string, order: PaymentOrder) {
+  const next = { ...paymentOrderCache.value }
+  if (isTerminalPaymentStatus(order.status)) {
+    delete next[packageId]
+  } else if (isReusablePaymentOrder(order)) {
+    next[packageId] = order
+  }
+  paymentOrderCache.value = next
+}
+
+function clearPaymentOrderCache() {
+  paymentOrderCache.value = {}
+}
+
+
 async function loadPaymentOrder(orderId: string) {
   const response = await requestApi<unknown>(paymentEndpoints.asrOrder(orderId), { method: 'GET', auth: true })
-  const order = normalizePaymentOrder(getApiData(response))
+  const raw = getApiData(response)
+  const order = normalizePaymentOrder(raw)
   if (!order) throw new Error('后端返回的订单数据不完整')
-  activePaymentOrder.value = order
+  const previousQrCodeUrl = activePaymentOrder.value?.qrCodeUrl
+  let enriched = await attachQrCodeToPaymentOrder(order, raw)
+  if (!enriched.qrCodeUrl && previousQrCodeUrl) {
+    enriched = { ...enriched, qrCodeUrl: previousQrCodeUrl, qrCodeContent: enriched.qrCodeContent || activePaymentOrder.value?.qrCodeContent }
+  }
+  activePaymentOrder.value = enriched
+  const packageId = selectedRechargePackageId.value
+  if (packageId) {
+    setCachedPaymentOrder(packageId, enriched)
+  }
   if (order.quota) asrQuota.value = order.quota
   if (order.status === 'PAID') {
     clearPaymentOrderPoll()
@@ -1018,15 +1055,30 @@ async function createPaymentOrder(item: RechargePackage) {
     return
   }
   selectedRechargePackageId.value = item.packageId
-  isPaymentOrderCreating.value = true
   rechargeError.value = ''
+
+  const cached = getCachedPaymentOrder(item.packageId)
+  if (cached) {
+    activePaymentOrder.value = cached
+    flipPackageToQr()
+    if (cached.status === 'PENDING') {
+      startPaymentOrderPoll(cached.orderId)
+    }
+    return
+  }
+
+  isPaymentOrderCreating.value = true
   activePaymentOrder.value = null
   clearPaymentOrderPoll()
   try {
     const response = await requestJson<unknown>(paymentEndpoints.createAsrOrder, { packageId: item.packageId }, true)
-    const order = normalizePaymentOrder(getApiData(response))
+    const raw = getApiData(response)
+    const order = normalizePaymentOrder(raw)
     if (!order) throw new Error('后端返回的订单数据不完整')
-    activePaymentOrder.value = order
+    const enriched = await attachQrCodeToPaymentOrder(order, raw)
+    activePaymentOrder.value = enriched
+    setCachedPaymentOrder(item.packageId, enriched)
+    flipPackageToQr()
     if (order.status === 'PAID') {
       await loadAsrQuota({ silent: true })
       showToast('充值成功，时长已到账')
@@ -1175,6 +1227,8 @@ function logout() {
   rechargeReturnPath.value = '/'
   activePaymentOrder.value = null
   selectedRechargePackageId.value = ''
+  isPackageQrFlipped.value = false
+  clearPaymentOrderCache()
   isSidebarOpen.value = false
   activeTab.value = 'resume'
   resume.value = null
@@ -2569,6 +2623,8 @@ function openRechargePage(returnPath = getCurrentAppPath()) {
   clearPaymentOrderPoll()
   activePaymentOrder.value = null
   selectedRechargePackageId.value = ''
+  isPackageQrFlipped.value = false
+  clearPaymentOrderCache()
   if (window.location.pathname !== '/recharge') {
     window.history.pushState({}, '', '/recharge')
   }
@@ -2580,6 +2636,8 @@ function closeRechargePage() {
   isRechargePage.value = false
   activePaymentOrder.value = null
   selectedRechargePackageId.value = ''
+  isPackageQrFlipped.value = false
+  clearPaymentOrderCache()
   const targetPath = rechargeReturnPath.value && rechargeReturnPath.value !== '/recharge'
     ? rechargeReturnPath.value
     : '/'
@@ -2591,10 +2649,8 @@ function closeRechargePage() {
 
 async function prepareRechargePage() {
   if (!isLoggedIn.value) return
-  await Promise.all([
-    loadAsrQuota({ silent: true }),
-    loadRechargePackages(),
-  ])
+  rechargePackages.value = defaultRechargePackages
+  await loadAsrQuota({ silent: true })
 }
 
 function syncInterviewModeWithViewport() {
@@ -3415,6 +3471,8 @@ function applyCurrentRoute() {
     clearPaymentOrderPoll()
     activePaymentOrder.value = null
     selectedRechargePackageId.value = ''
+    isPackageQrFlipped.value = false
+    clearPaymentOrderCache()
   }
   const routeSessionId = getSessionIdFromPath()
   if (routeSessionId) {
@@ -3536,53 +3594,63 @@ onUnmounted(() => {
 
       <main class="recharge-main">
         <section class="recharge-hero">
-          <span class="eyebrow">ASR 实时听写时长</span>
           <h1>充值</h1>
           <p>{{ asrQuota?.balanceSeconds && asrQuota.balanceSeconds >= asrMinStartSeconds ? `当前剩余 ${asrQuota.balanceMinutes} 分钟` : '余额不足时请先购买时长，再开始实时识别。' }}</p>
         </section>
+
+        <p v-if="rechargeError" class="recharge-error">{{ rechargeError }}</p>
 
         <section class="recharge-packages" aria-label="充值套餐">
           <article
             v-for="item in rechargePackages"
             :key="item.packageId"
-            :class="['recharge-package', { active: selectedRechargePackageId === item.packageId }]"
+            :class="[
+              'recharge-package-flip',
+              {
+                active: selectedRechargePackageId === item.packageId,
+                'is-flipped': isPackageFlippedToQr(item.packageId),
+                'is-creating': isPaymentOrderCreating && selectedRechargePackageId === item.packageId,
+              },
+            ]"
           >
-            <div>
-              <strong>{{ item.name }}</strong>
-              <span>{{ formatDurationMinutes(item.grantSeconds) }}</span>
-            </div>
-            <p>{{ item.description }}</p>
-            <div class="package-price">
-              <small>¥</small>{{ formatPrice(item.priceCents) }}
-            </div>
-            <button
-              class="primary-button"
-              type="button"
-              :disabled="isPaymentOrderCreating"
-              @click="createPaymentOrder(item)"
-            >
-              {{ isPaymentOrderCreating && selectedRechargePackageId === item.packageId ? '生成中...' : '扫码购买' }}
-            </button>
-          </article>
-        </section>
+            <div class="recharge-package-inner">
+              <div class="recharge-package recharge-package-face recharge-package-front">
+                <strong class="package-title">{{ item.name }}</strong>
+                <p>{{ item.description }}</p>
+                <div class="package-price">
+                  <small>¥</small>{{ formatPrice(item.priceCents) }}
+                </div>
+                <button
+                  class="primary-button"
+                  type="button"
+                  :disabled="isPaymentOrderCreating"
+                  @click="createPaymentOrder(item)"
+                >
+                  {{ isPaymentOrderCreating && selectedRechargePackageId === item.packageId ? '生成中...' : (getCachedPaymentOrder(item.packageId) ? '查看二维码' : '扫码购买') }}
+                </button>
+              </div>
 
-        <section class="payment-panel">
-          <div class="payment-heading">
-            <strong>{{ activeRechargePackage?.name || '选择套餐后生成二维码' }}</strong>
-            <span>{{ paymentOrderStatusText }}</span>
-          </div>
-          <div v-if="activePaymentOrder?.qrCodeUrl" class="qr-box">
-            <img :src="activePaymentOrder.qrCodeUrl" alt="支付二维码" />
-            <p>扫码支付成功后，页面会自动刷新余额并返回。</p>
-          </div>
-          <div v-else-if="activePaymentOrder?.qrCodeContent" class="qr-box qr-content-box">
-            <code>{{ activePaymentOrder.qrCodeContent }}</code>
-            <p>后端已返回二维码内容；建议后端改为返回可直接展示的二维码图片 URL。</p>
-          </div>
-          <div v-else class="payment-empty">
-            <strong>{{ rechargeError || (isRechargePackagesLoading ? '正在加载套餐...' : '支付接口待接入') }}</strong>
-            <p>后端补齐动态下单接口后，这里会展示对应套餐二维码并轮询支付状态。</p>
-          </div>
+              <div
+                v-if="isPackagePaymentTarget(item.packageId) && (activePaymentOrder?.qrCodeUrl || activePaymentOrder?.qrCodeContent)"
+                class="recharge-package recharge-package-face recharge-package-back"
+                role="button"
+                tabindex="0"
+                aria-label="返回套餐信息"
+                @click="flipPackageToInfo"
+                @keydown.enter.prevent="flipPackageToInfo"
+                @keydown.space.prevent="flipPackageToInfo"
+              >
+                <div v-if="activePaymentOrder?.qrCodeUrl" class="package-qr-box">
+                  <img :src="activePaymentOrder.qrCodeUrl" alt="微信支付二维码" />
+                </div>
+                <div v-else class="package-qr-box package-qr-fallback">
+                  <code>{{ activePaymentOrder?.qrCodeContent }}</code>
+                </div>
+                <p class="package-qr-tip">请使用微信扫一扫完成支付</p>
+                <p class="package-qr-hint">点击二维码返回套餐信息</p>
+              </div>
+            </div>
+          </article>
         </section>
       </main>
     </section>
