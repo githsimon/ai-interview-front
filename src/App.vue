@@ -321,14 +321,14 @@ const paymentEndpoints = {
 const quickAnswerEndpoint = '/api/quick-answer/stream'
 const defaultRechargePackages: RechargePackage[] = [
   {
-    packageId: 'asr_60m_2990',
+    packageId: 'pkg_60m',
     name: '60 分钟套餐',
     priceCents: 2990,
     grantSeconds: 60 * 60,
     description: '适合近期 1-2 场模拟面试使用',
   },
   {
-    packageId: 'asr_180m_5990',
+    packageId: 'pkg_180m',
     name: '3 小时套餐',
     priceCents: 5990,
     grantSeconds: 3 * 60 * 60,
