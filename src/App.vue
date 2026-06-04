@@ -4077,7 +4077,7 @@ onUnmounted(() => {
               </div>
 
               <div v-else-if="currentAnswerPage" class="answer-page">
-                <p class="answer-main">{{ currentAnswerPage.generatedAnswer }}</p>
+                <p v-if="currentAnswerPage.generatedAnswer" class="answer-main">{{ currentAnswerPage.generatedAnswer }}</p>
                 <span v-if="currentAnswerPage.basis" class="answer-basis">{{ currentAnswerPage.basis }}</span>
                 <details class="answer-support" open>
                   <summary>要点 / 依据 / 追问</summary>
