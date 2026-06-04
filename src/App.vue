@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import QRCode from 'qrcode'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { privacyDocument } from './legal/privacyContent'
+import { termsDocument } from './legal/termsContent'
+import type { LegalDocument } from './legal/types'
 
 type UploadKind = 'resume' | 'questionBank'
 type SessionState = 'draft' | 'running'
@@ -11,6 +14,7 @@ type AsrStatus = 'idle' | 'connecting' | 'authenticating' | 'ready' | 'live' | '
 type MicMonitorState = 'idle' | 'requesting' | 'active' | 'denied' | 'unsupported'
 type InterviewSessionStatus = 'created' | 'in_progress' | 'completed' | string
 type PaymentOrderStatus = 'PENDING' | 'PAID' | 'CLOSED' | 'EXPIRED' | 'FAILED' | string
+type LegalPageKind = 'terms' | 'privacy'
 interface UploadedFile {
   name: string
   uploadedAt: string
@@ -271,6 +275,8 @@ const authStorageKey = 'miaoshangan_user_email'
 const authTokenStorageKey = 'miaoshangan_auth_token'
 const loginEmailDraftStorageKey = 'miaoshangan_login_email_draft'
 const interviewAnswerPagesStoragePrefix = 'miaoshangan_interview_answer_pages'
+const icpRecordNumber = '粤ICP备2026069734号'
+const icpRecordUrl = 'https://beian.miit.gov.cn/'
 const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
@@ -366,6 +372,7 @@ class ApiRequestError extends Error {
 const loginForm = reactive({
   email: '',
   code: '',
+  acceptedLegal: false,
 })
 
 const sessionForm = reactive({
@@ -380,6 +387,7 @@ const asrQuota = ref<AsrQuota | null>(null)
 const isAsrQuotaLoading = ref(false)
 const asrQuotaError = ref('')
 const loginError = ref('')
+const legalPage = ref<LegalPageKind | null>(null)
 const isLoginSubmitting = ref(false)
 const isCodeSending = ref(false)
 const codeCountdown = ref(0)
@@ -1270,6 +1278,10 @@ async function login() {
     loginError.value = '请输入邮箱验证码'
     return
   }
+  if (!loginForm.acceptedLegal) {
+    loginError.value = '请先阅读并同意《服务条款》和《隐私政策》'
+    return
+  }
 
   isLoginSubmitting.value = true
   try {
@@ -2125,7 +2137,12 @@ function pushInterviewRoute(sessionId: string | number) {
 }
 
 function clearInterviewRoute() {
-  if (window.location.pathname.startsWith('/interviews/') || window.location.pathname === '/recharge') {
+  if (
+    window.location.pathname.startsWith('/interviews/')
+    || window.location.pathname === '/recharge'
+    || window.location.pathname === '/terms'
+    || window.location.pathname === '/privacy'
+  ) {
     window.history.pushState({}, '', '/')
   }
 }
@@ -3454,7 +3471,39 @@ function getSessionIdFromPath() {
   return match ? decodeURIComponent(match[1]) : ''
 }
 
+function getLegalPageFromPath(): LegalPageKind | null {
+  if (window.location.pathname === '/terms') return 'terms'
+  if (window.location.pathname === '/privacy') return 'privacy'
+  return null
+}
+
+const activeLegalDocument = computed<LegalDocument>(() => (
+  legalPage.value === 'privacy' ? privacyDocument : termsDocument
+))
+
+function openLegalPage(kind: LegalPageKind) {
+  const nextPath = kind === 'terms' ? '/terms' : '/privacy'
+  if (window.location.pathname !== nextPath) {
+    window.history.pushState({}, '', nextPath)
+  }
+  legalPage.value = kind
+}
+
+function closeLegalPage() {
+  legalPage.value = null
+  if (window.location.pathname === '/terms' || window.location.pathname === '/privacy') {
+    window.history.pushState({}, '', '/')
+  }
+  applyCurrentRoute()
+}
+
 function applyCurrentRoute() {
+  const nextLegalPage = getLegalPageFromPath()
+  if (nextLegalPage) {
+    legalPage.value = nextLegalPage
+    return
+  }
+  if (legalPage.value) legalPage.value = null
   if (window.location.pathname === '/recharge') {
     if (!isLoggedIn.value) {
       isRechargePage.value = false
@@ -3499,11 +3548,14 @@ watch([interviewLines, speechInterimText, isInterviewPage], () => {
 onMounted(() => {
   restoreLogin()
   viewportWidth.value = window.innerWidth
+  legalPage.value = getLegalPageFromPath()
   if (isLoggedIn.value) {
     applyCurrentRoute()
-    void loadInterviewSessions()
-    void loadWorkspaceData()
-  } else if (window.location.pathname === '/recharge' || getSessionIdFromPath()) {
+    if (!legalPage.value) {
+      void loadInterviewSessions()
+      void loadWorkspaceData()
+    }
+  } else if (!legalPage.value && (window.location.pathname === '/recharge' || getSessionIdFromPath())) {
     showToast('请先完成邮箱登录')
   }
   window.addEventListener('keydown', handleKeydown)
@@ -3523,7 +3575,40 @@ onUnmounted(() => {
 
 <template>
   <main class="shell" data-theme="gitee-night">
-    <section v-if="!isLoggedIn" class="login-view">
+    <section v-if="legalPage" class="legal-view">
+      <header class="legal-topbar">
+        <button class="room-back" type="button" aria-label="返回" @click="closeLegalPage">‹</button>
+        <div class="brand-logo">
+          <span class="logo-mark">秒上岸</span>
+        </div>
+        <span class="legal-topbar-spacer" aria-hidden="true"></span>
+      </header>
+
+      <article class="legal-document">
+        <header class="legal-document-head">
+          <h1>{{ activeLegalDocument.title }}</h1>
+          <p>最后更新时间：{{ activeLegalDocument.updatedAt }}</p>
+        </header>
+
+        <p v-for="(paragraph, index) in activeLegalDocument.intro ?? []" :key="`intro-${index}`" class="legal-paragraph">
+          {{ paragraph }}
+        </p>
+
+        <section v-for="section in activeLegalDocument.sections" :key="section.title" class="legal-section">
+          <h2>{{ section.title }}</h2>
+          <p v-for="(paragraph, index) in section.paragraphs" :key="`${section.title}-${index}`" class="legal-paragraph">
+            {{ paragraph }}
+          </p>
+        </section>
+
+        <footer class="legal-document-foot">
+          <p>联系邮箱：<a :href="`mailto:${activeLegalDocument.contactEmail}`">{{ activeLegalDocument.contactEmail }}</a></p>
+          <button type="button" class="ghost-button" @click="closeLegalPage">返回</button>
+        </footer>
+      </article>
+    </section>
+
+    <section v-else-if="!isLoggedIn" class="login-view">
       <nav class="public-nav">
         <div class="brand-logo">
           <span class="logo-mark">秒上岸</span>
@@ -3568,11 +3653,28 @@ onUnmounted(() => {
           </div>
         </label>
         <p v-if="loginError" class="form-error">{{ loginError }}</p>
-        <button type="submit" class="primary-button" :disabled="isLoginSubmitting">
+        <label class="auth-agreement">
+          <input
+            v-model="loginForm.acceptedLegal"
+            class="auth-agreement-checkbox"
+            type="checkbox"
+          />
+          <span class="auth-agreement-text">
+            登录/注册即表示同意
+            <button type="button" @click.stop.prevent="openLegalPage('terms')">《服务条款》</button>
+            和
+            <button type="button" @click.stop.prevent="openLegalPage('privacy')">《隐私政策》</button>
+          </span>
+        </label>
+        <button type="submit" class="primary-button" :disabled="isLoginSubmitting || !loginForm.acceptedLegal">
           {{ isLoginSubmitting ? '登录中...' : '进入工作台' }}
         </button>
-        <p class="auth-footnote">验证码会发送到你的邮箱，登录后自动进入工作台。</p>
       </form>
+
+      <footer class="site-record-footer login-record-footer">
+        <span>&copy; 2026 秒上岸AI，保留所有权利</span>
+        <a :href="icpRecordUrl" target="_blank" rel="noopener noreferrer">{{ icpRecordNumber }}</a>
+      </footer>
     </section>
 
     <section v-else-if="isRechargePage" class="recharge-view">
@@ -3652,6 +3754,11 @@ onUnmounted(() => {
             </div>
           </article>
         </section>
+
+        <footer class="site-record-footer recharge-record-footer">
+          <span>&copy; 2026 秒上岸AI，保留所有权利</span>
+          <a :href="icpRecordUrl" target="_blank" rel="noopener noreferrer">{{ icpRecordNumber }}</a>
+        </footer>
       </main>
     </section>
 
@@ -3868,6 +3975,11 @@ onUnmounted(() => {
               </article>
             </div>
           </section>
+
+          <footer class="site-record-footer workspace-record-footer">
+            <span>&copy; 2026 秒上岸AI，保留所有权利</span>
+            <a :href="icpRecordUrl" target="_blank" rel="noopener noreferrer">{{ icpRecordNumber }}</a>
+          </footer>
         </section>
 
         <section v-else class="interview-room">

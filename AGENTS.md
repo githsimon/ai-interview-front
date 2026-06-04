@@ -19,6 +19,7 @@
 - Vite
 - vue-tsc
 - 原生 CSS
+- qrcode（充值页微信支付二维码本地生成）
 
 ## 目录结构
 
@@ -69,6 +70,12 @@ npm run preview
 - `POST /api/auth/email-code/send`
 - `POST /api/auth/register`
 
+充值与 ASR 相关接口（同样在 `src/App.vue`）：
+
+- `GET /api/asr/quota/me`：查询当前用户 ASR 时长余额
+- `POST /api/payments/asr-orders`：创建 ASR 充值订单，请求体 `{ packageId }`，响应含 `codeUrl`、`amountFen`、`quotaSeconds`、`status`
+- `GET /api/payments/asr-orders/{orderId}`：轮询订单支付状态
+
 请求默认使用 JSON。响应兼容 `success`、`code`、`message`、`msg` 和 `error` 等字段。新增接口时优先复用现有 `requestJson` 和错误解析方式，除非后端约定发生变化。
 
 ## 测试要求
@@ -88,7 +95,64 @@ MVP 阶段优先级：
 5. 从粘贴的聊天文本中识别最后一个面试问题。
 6. 基于题库、简历和通用面试知识展示回答建议。
 
-实现功能时优先满足 MVP 闭环，不提前引入复杂后台、会员、支付等长期规划能力。
+实现功能时优先满足 MVP 闭环；ASR 时长充值页已落地最小支付闭环，其余会员/复杂后台能力仍不在当前范围。
+
+## 项目进度更新
+
+最后更新：2026-06-02
+
+### 已完成
+
+#### 1. ASR 时长充值页（`/recharge`）
+
+- 充值页已接入，支持查询 ASR 余额与创建支付订单。
+- 后端订单字段已在前端适配：`codeUrl` → 本地生成二维码、`amountFen` → `amountCents`、`quotaSeconds` → `grantSeconds`、`status: pending/paid` → `PENDING/PAID`。
+- 引入 `qrcode` 依赖，用 `QRCode.toDataURL(codeUrl)` 生成可展示的支付二维码。
+- 套餐卡片支持 3D 翻转：点击「扫码购买」后展示二维码背面；点击二维码返回套餐正面。
+- 套餐正反面固定高度（桌面 352px / 移动 336px），翻转时避免布局跳动。
+- 按 `packageId` 内存缓存未终态订单与二维码；有缓存时按钮文案为「查看二维码」，复用缓存不再重复下单。
+- 离开充值页、登出或路由返回时清空订单缓存，避免跨会话误用。
+
+#### 2. 充值套餐配置（前端写死）
+
+当前不从 `/api/asr/packages` 拉取套餐，使用 `defaultRechargePackages`：
+
+| 套餐 | packageId | 时长 |
+|------|-----------|------|
+| 1 小时套餐 | `pkg_60m` | 3600 秒 |
+| 3 小时套餐 | `pkg_180m` | 10800 秒 |
+
+下单请求体示例：`{ "packageId": "pkg_60m" }`。修改 `packageId` 时只改上述默认值，勿随意调整 `normalizeRechargePackage` 等解析逻辑，除非后端字段约定变更。
+
+#### 3. 充值页 UI 文案清理
+
+- 已移除「套餐接口待后端接入，当前展示默认套餐」。
+- 已移除充值页顶部「ASR 实时听写时长」。
+- 已移除二维码卡片顶部绿色状态条，以及套餐标题下重复的「1 小时 / 3 小时」时长文案。
+
+#### 4. 近期 Git 提交
+
+| Commit | 说明 |
+|--------|------|
+| `d3e91b3` | fix: 对齐充值套餐 packageId 与后端约定（`pkg_60m` / `pkg_180m`） |
+| `43fb4a7` | feat: 优化充值套餐翻转支付与卡片高度一致性（qrcode、订单缓存、翻转样式） |
+| `14f84cc` | 增加充值页 |
+
+### 已知说明（非本项目问题）
+
+- DevTools 中出现的 `https://mcs.zijieapi.com/list` 为字节跳动埋点上报，**不是本仓库代码发起**。源码、构建产物、`package.json` 依赖均无该域名；常见来源是浏览器扩展或宿主环境。排查方式：无痕模式、查看 Initiator 是否为 `chrome-extension://`。
+
+### 联调与验证要点
+
+- 修改充值/支付逻辑后运行 `npm run build`，并在浏览器验证：首次下单、缓存复用、翻转交互、支付轮询与成功后余额刷新。
+- 支付相关后端 DTO 以 `../ai-interview-server` 的 `PaymentController`、`PaymentDtos` 为准，不要猜测字段名。
+
+### 待跟进（可选）
+
+- 本地 `main` 若领先 `origin/main`，推送前确认远程是否需要同步。
+- `App.vue` 体量较大，后续可按模块拆分组件；当前仍保持单文件 MVP 结构。
+- 尚无单元/E2E 测试，充值与支付流程依赖人工验证。
 
 ## 后端服务对应
-后端服务对应ai-ai-interview-server, 和当前前端项目名是同一级目录
+
+后端服务对应 `../ai-interview-server`，和当前前端项目在同一级目录。
