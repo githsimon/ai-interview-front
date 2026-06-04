@@ -3357,6 +3357,9 @@ function applyQuickAnswerStreamEvent(pageId: number, event: QuickAnswerStreamEve
       if (Array.isArray(event.answerPoints) && event.answerPoints.length) {
         page.answerPoints = event.answerPoints
       }
+      if (Array.isArray(event.followUpTips) && event.followUpTips.length) {
+        page.followUpTips = event.followUpTips
+      }
       page.provider = event.provider || page.provider
     }
   })
@@ -4076,7 +4079,7 @@ onUnmounted(() => {
               <div v-else-if="currentAnswerPage" class="answer-page">
                 <p class="answer-main">{{ currentAnswerPage.generatedAnswer }}</p>
                 <span v-if="currentAnswerPage.basis" class="answer-basis">{{ currentAnswerPage.basis }}</span>
-                <details class="answer-support">
+                <details class="answer-support" open>
                   <summary>要点 / 依据 / 追问</summary>
                   <section>
                     <h2>回答要点</h2>

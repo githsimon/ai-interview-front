@@ -1254,6 +1254,7 @@ textarea:focus {
   color: #f8fafc;
   font-size: 18px;
   line-height: 1.8;
+  white-space: pre-line;
 }
 
 .answer-basis {
