@@ -280,7 +280,8 @@ const icpRecordUrl = 'https://beian.miit.gov.cn/'
 const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
-const asrQuotaEndpoint = '/api/asr/quota/me'
+const miniappApiBase = '/api/miniapp'
+const asrQuotaEndpoint = `${miniappApiBase}/asr/quota/me`
 const asrMinStartSeconds = 60
 const asrInsufficientBalanceMessage = 'ASR 时长余额不足'
 const asrStopGraceMs = 3000
@@ -291,40 +292,49 @@ const speechCommitPauseMs = 1200
 const transcriptPageSize = 5
 const quickAnswerRecentLineCount = 5
 const authEndpoints = {
-  login: '/api/auth/login',
-  sendLoginCode: '/api/auth/email-code/send',
+  login: `${miniappApiBase}/auth/login`,
+  sendLoginCode: `${miniappApiBase}/auth/email-code/send`,
 }
 
 const interviewEndpoints = {
-  list: '/api/interview-sessions',
-  create: '/api/interview-sessions',
-  detail: (sessionId: string | number) => `/api/interview-sessions/${encodeURIComponent(String(sessionId))}`,
-  delete: (sessionId: string | number) => `/api/interview-sessions/${encodeURIComponent(String(sessionId))}`,
-  transcriptSegments: (sessionId: string | number, page: number, size: number) => (
-    `/api/interview-sessions/${encodeURIComponent(String(sessionId))}/transcript-segments?page=${page}&size=${size}`
+  list: `${miniappApiBase}/interview-sessions`,
+  create: `${miniappApiBase}/interview-sessions`,
+  detail: (sessionId: string | number) => (
+    `${miniappApiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
   ),
-  answer: (sessionId: string) => `/api/interview-sessions/${encodeURIComponent(sessionId)}/answer`,
+  delete: (sessionId: string | number) => (
+    `${miniappApiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
+  ),
+  transcriptSegments: (sessionId: string | number, page: number, size: number) => (
+    `${miniappApiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
+    + `/transcript-segments?page=${page}&size=${size}`
+  ),
+  answer: (sessionId: string) => (
+    `${miniappApiBase}/interview-sessions/${encodeURIComponent(sessionId)}/answer`
+  ),
 }
 
 const resumeEndpoints = {
-  upload: '/api/resumes/upload',
-  text: '/api/resumes/text',
-  current: '/api/resumes/current',
+  upload: `${miniappApiBase}/resumes/upload`,
+  text: `${miniappApiBase}/resumes/text`,
+  current: `${miniappApiBase}/resumes/current`,
 }
 
 const knowledgeEndpoints = {
-  import: '/api/knowledge/import',
-  items: (page = 0, size = 20) => `/api/knowledge/items?page=${page}&size=${size}`,
-  createItem: '/api/knowledge/items',
-  deleteItem: (id: number) => `/api/knowledge/items/${encodeURIComponent(String(id))}`,
+  import: `${miniappApiBase}/knowledge/import`,
+  items: (page = 0, size = 20) => `${miniappApiBase}/knowledge/items?page=${page}&size=${size}`,
+  createItem: `${miniappApiBase}/knowledge/items`,
+  deleteItem: (id: number) => `${miniappApiBase}/knowledge/items/${encodeURIComponent(String(id))}`,
 }
 
 const paymentEndpoints = {
-  createAsrOrder: '/api/payments/asr-orders',
-  asrOrder: (orderId: string | number) => `/api/payments/asr-orders/${encodeURIComponent(String(orderId))}`,
+  createAsrOrder: `${miniappApiBase}/payments/asr-orders`,
+  asrOrder: (orderId: string | number) => (
+    `${miniappApiBase}/payments/asr-orders/${encodeURIComponent(String(orderId))}`
+  ),
 }
 
-const quickAnswerEndpoint = '/api/quick-answer/stream'
+const quickAnswerEndpoint = `${miniappApiBase}/quick-answer/stream`
 const defaultRechargePackages: RechargePackage[] = [
   {
     packageId: 'pkg_60m',
