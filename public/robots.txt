@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: http://shang-an.cloud/sitemap.xml
+Sitemap: https://shang-an.cloud/sitemap.xml

@@ -376,9 +376,9 @@ const loginForm = reactive({
 })
 
 const sessionForm = reactive({
-  title: '后端开发一面模拟',
-  role: 'Java工程师',
-  jobDescription: '负责 Spring Boot 后端服务开发',
+  title: '',
+  role: '',
+  jobDescription: '',
 })
 
 const userEmail = ref('')
