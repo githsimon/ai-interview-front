@@ -3901,9 +3901,6 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <footer class="site-record-footer workspace-record-footer">
-            <span>&copy; 2026 秒上岸AI，保留所有权利</span>
-          </footer>
         </section>
 
         <section v-else class="interview-room">
