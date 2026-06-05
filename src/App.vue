@@ -3788,6 +3788,7 @@ onUnmounted(() => {
           <button class="nav-link" :class="{ active: activeTab === 'resume' }" type="button" @click="openTab('resume')">AI面试助手</button>
           <button class="nav-link" :class="{ active: activeTab === 'knowledge' }" type="button" @click="openTab('knowledge')">我的资料</button>
           <button class="nav-link" :class="{ active: activeTab === 'session' || activeTab === 'interview' }" type="button" @click="openTab('session')">我的面试</button>
+          <button class="nav-link" :class="{ active: isRechargePage }" type="button" @click="openRechargePage()">我的充值</button>
         </div>
         <div class="user-chip">
           <div class="user-chip-main">
@@ -3811,7 +3812,6 @@ onUnmounted(() => {
             <button class="sidebar-item" :class="{ active: activeTab === 'resume' }" @click="openTab('resume')">我的简历</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'knowledge' }" @click="openTab('knowledge')">题库资料</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'session' || activeTab === 'interview' }" @click="openTab('session')">我的面试</button>
-            <button class="sidebar-item" :class="{ active: isRechargePage }" type="button" @click="openRechargePage()">我的充值</button>
             <button class="sidebar-item" type="button" @click="openUsageGuide()">使用说明</button>
           </div>
           <div class="progress-card">
