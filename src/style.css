@@ -1643,6 +1643,13 @@ textarea:focus {
   gap: 16px;
   margin-bottom: 16px;
 }
+.session-list-head .session-limit-hint {
+  display: block;
+  color: #d97706;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 
 .session-list-head > div {
   display: grid;
@@ -2443,6 +2450,10 @@ textarea:focus {
   color: var(--page-muted);
 }
 
+.shell[data-theme="gitee-night"] .session-list-head .session-limit-hint {
+  color: #fbbf24;
+}
+
 .shell[data-theme="gitee-night"] .interview-session-card dd {
   color: var(--page-text);
 }
@@ -3062,6 +3073,12 @@ textarea:focus {
 .legal-document-foot a {
   color: #2563eb;
   text-decoration: none;
+}
+
+.legal-record-footer {
+  justify-content: flex-start;
+  padding: 0;
+  font-weight: 500;
 }
 
 @media (max-width: 920px) {

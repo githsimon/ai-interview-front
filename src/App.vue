@@ -121,7 +121,6 @@ interface ResumeInfo {
   fileSize?: number | null
   uploadedAt?: string | null
   updatedAt?: string | null
-  hasTextContent?: boolean
   profileSummary?: string | null
 }
 
@@ -271,12 +270,11 @@ declare global {
 const acceptedExtensions = ['pdf', 'doc', 'docx']
 const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么', '如何', '是否', '有没有', '能不能', '请描述']
 const speechNoiseWords = ['嗯', '啊', '呃', '额', '喂', '哦', '噢', '哎', '唉', '诶', '哈']
+const usageGuideUrl = 'https://my.feishu.cn/wiki/JUxIwqKFzilD9XkjmjRcQTybnGb'
 const authStorageKey = 'miaoshangan_user_email'
 const authTokenStorageKey = 'miaoshangan_auth_token'
 const loginEmailDraftStorageKey = 'miaoshangan_login_email_draft'
 const interviewAnswerPagesStoragePrefix = 'miaoshangan_interview_answer_pages'
-const icpRecordNumber = '粤ICP备2026069734号'
-const icpRecordUrl = 'https://beian.miit.gov.cn/'
 const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
@@ -291,6 +289,8 @@ const activeMicLevelThreshold = 16
 const speechCommitPauseMs = 1200
 const transcriptPageSize = 5
 const quickAnswerRecentLineCount = 5
+const maxInterviewSessions = 4
+const interviewSessionLimitMessage = `最多创建 ${maxInterviewSessions} 条面试记录，请先删除现有记录后再新建`
 const authEndpoints = {
   login: `${apiBase}/auth/login`,
   sendLoginCode: '/api/auth/email-code/send',
@@ -489,6 +489,7 @@ let speechCommitTimer = 0
 let transcriptLoadVersion = 0
 
 const isLoggedIn = computed(() => Boolean(userEmail.value))
+const isInterviewSessionLimitReached = computed(() => interviewSessions.value.length >= maxInterviewSessions)
 const hasAuthToken = computed(() => Boolean(authToken.value || getStoredAuthToken()))
 const isInterviewPage = computed(() => !isRechargePage.value && activeTab.value === 'interview')
 const isMobileViewport = computed(() => viewportWidth.value <= 760)
@@ -1352,18 +1353,21 @@ function fileToUploadedResume(data: ResumeInfo): UploadedFile {
   const sizeText = formatFileSize(data.fileSize)
   const summary = data.profileSummary?.trim()
   return {
-    name: data.fileName || '文本简历',
+    name: data.fileName || '简历文件',
     uploadedAt,
     status: 'ready',
     fileSize: data.fileSize ?? null,
     message: summary
       ? `已解析：${summary}`
-      : data.hasTextContent
-        ? '已解析简历文本，可用于个性化回答'
-        : sizeText
-          ? `已保存文件，大小 ${sizeText}`
-          : '已保存简历',
+      : sizeText
+        ? `已保存文件，大小 ${sizeText}`
+        : '已保存简历文件',
   }
+}
+
+function isResumeFile(data: ResumeInfo | null | undefined): data is ResumeInfo {
+  if (!data) return false
+  return Boolean(data.fileName?.trim() || data.fileType?.trim() || (data.fileSize && data.fileSize > 0))
 }
 
 function fileToUploadedKnowledge(data: KnowledgeImportResult): UploadedFile {
@@ -1423,8 +1427,9 @@ async function loadCurrentResume() {
   try {
     const response = await requestApi<unknown>(resumeEndpoints.current, { method: 'GET', auth: true })
     const data = getApiData<ResumeInfo | null>(response)
-    currentResume.value = data
-    resume.value = data ? fileToUploadedResume(data) : null
+    const fileResume = isResumeFile(data) ? data : null
+    currentResume.value = fileResume
+    resume.value = fileResume ? fileToUploadedResume(fileResume) : null
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 401) {
       handleUnauthorized()
@@ -1762,6 +1767,10 @@ function openCreateInterviewModal() {
     showToast('请先完成邮箱登录')
     return
   }
+  if (isInterviewSessionLimitReached.value) {
+    showToast(interviewSessionLimitMessage)
+    return
+  }
   createInterviewError.value = ''
   showCreateInterviewModal.value = true
 }
@@ -1780,6 +1789,11 @@ async function createSession() {
   if (!sessionForm.title.trim() || !sessionForm.role.trim()) {
     createInterviewError.value = '请填写面试名称和面试岗位'
     showToast('请填写面试名称和岗位')
+    return
+  }
+  if (isInterviewSessionLimitReached.value) {
+    createInterviewError.value = interviewSessionLimitMessage
+    showToast(interviewSessionLimitMessage)
     return
   }
 
@@ -2582,6 +2596,11 @@ async function prepareRechargePage() {
   if (!isLoggedIn.value) return
   rechargePackages.value = defaultRechargePackages
   await loadAsrQuota({ silent: true })
+}
+
+function openUsageGuide() {
+  isSidebarOpen.value = false
+  window.open(usageGuideUrl, '_blank', 'noopener,noreferrer')
 }
 
 function syncInterviewModeWithViewport() {
@@ -3520,6 +3539,9 @@ onUnmounted(() => {
 
         <footer class="legal-document-foot">
           <p>联系邮箱：<a :href="`mailto:${activeLegalDocument.contactEmail}`">{{ activeLegalDocument.contactEmail }}</a></p>
+          <div class="site-record-footer legal-record-footer">
+            <span>&copy; 2026 秒上岸AI，保留所有权利</span>
+          </div>
           <button type="button" class="ghost-button" @click="closeLegalPage">返回</button>
         </footer>
       </article>
@@ -3590,7 +3612,6 @@ onUnmounted(() => {
 
       <footer class="site-record-footer login-record-footer">
         <span>&copy; 2026 秒上岸AI，保留所有权利</span>
-        <a :href="icpRecordUrl" target="_blank" rel="noopener noreferrer">{{ icpRecordNumber }}</a>
       </footer>
     </section>
 
@@ -3674,8 +3695,7 @@ onUnmounted(() => {
 
         <footer class="site-record-footer recharge-record-footer">
           <span>&copy; 2026 秒上岸AI，保留所有权利</span>
-          <a :href="icpRecordUrl" target="_blank" rel="noopener noreferrer">{{ icpRecordNumber }}</a>
-        </footer>
+          </footer>
       </main>
     </section>
 
@@ -3714,6 +3734,8 @@ onUnmounted(() => {
             <button class="sidebar-item" :class="{ active: activeTab === 'resume' }" @click="openTab('resume')">我的简历</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'knowledge' }" @click="openTab('knowledge')">题库资料</button>
             <button class="sidebar-item" :class="{ active: activeTab === 'session' || activeTab === 'interview' }" @click="openTab('session')">我的面试</button>
+            <button class="sidebar-item" :class="{ active: isRechargePage }" type="button" @click="openRechargePage()">我的充值</button>
+            <button class="sidebar-item" type="button" @click="openUsageGuide()">使用说明</button>
           </div>
           <div class="progress-card">
             <strong>准备进度</strong>
@@ -3740,7 +3762,7 @@ onUnmounted(() => {
                 <strong>简历</strong>
                 <span>{{ isResumeLoading ? '同步中' : resume ? '已准备' : '未上传' }}</span>
               </div>
-              <p>上传文件或粘贴正文，快答会自然结合你的项目和技能。</p>
+              <p>上传 PDF、DOC、DOCX 简历文件，快答会自然结合你的项目和技能。</p>
               <label class="secondary-button">
                 {{ resume?.status === 'uploading' ? '上传中' : '上传简历' }}
                 <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('resume', $event)" />
@@ -3795,8 +3817,17 @@ onUnmounted(() => {
               <div>
                 <strong>面试列表</strong>
                 <span>创建记录后进入真正面试页，实时转写会绑定到当前面试。</span>
+                <span v-if="isInterviewSessionLimitReached" class="session-limit-hint">{{ interviewSessionLimitMessage }}</span>
               </div>
-              <button class="primary-button" type="button" @click="openCreateInterviewModal">新建面试</button>
+              <button
+                class="primary-button"
+                type="button"
+                :disabled="isInterviewSessionLimitReached"
+                :title="isInterviewSessionLimitReached ? interviewSessionLimitMessage : undefined"
+                @click="openCreateInterviewModal"
+              >
+                新建面试
+              </button>
             </div>
 
             <div v-if="sessionsError" class="inline-error">
@@ -3872,7 +3903,6 @@ onUnmounted(() => {
 
           <footer class="site-record-footer workspace-record-footer">
             <span>&copy; 2026 秒上岸AI，保留所有权利</span>
-            <a :href="icpRecordUrl" target="_blank" rel="noopener noreferrer">{{ icpRecordNumber }}</a>
           </footer>
         </section>
 
