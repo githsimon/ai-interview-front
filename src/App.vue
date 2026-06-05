@@ -325,6 +325,10 @@ const knowledgeEndpoints = {
   deleteItem: (id: number) => `${apiBase}/knowledge/items/${encodeURIComponent(String(id))}`,
 }
 
+const knowledgeTemplateUrl = '/templates/我的知识库模板.docx'
+const knowledgeTemplateName = '我的知识库模板.docx'
+
+
 const paymentEndpoints = {
   createAsrOrder: `${apiBase}/payments/asr-orders`,
   asrOrder: (orderId: string | number) => (
@@ -3779,11 +3783,20 @@ onUnmounted(() => {
                 <strong>题库</strong>
                 <span>{{ isKnowledgeLoading ? '同步中' : questionBank || knowledgeItems.length ? '已准备' : '可选' }}</span>
               </div>
-              <p>上传题库文件会覆盖旧题库。</p>
-              <label class="secondary-button">
-                {{ questionBank?.status === 'uploading' ? '上传中' : '上传题库' }}
-                <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('questionBank', $event)" />
-              </label>
+              <p>上传题库文件会覆盖旧题库。可先下载模板，按格式填写后再上传。</p>
+              <div class="button-row">
+                <label class="secondary-button">
+                  {{ questionBank?.status === 'uploading' ? '上传中' : '上传题库' }}
+                  <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('questionBank', $event)" />
+                </label>
+                <a
+                  class="secondary-button"
+                  :href="knowledgeTemplateUrl"
+                  :download="knowledgeTemplateName"
+                >
+                  下载模板
+                </a>
+              </div>
               <div v-if="questionBank" class="file-row">
                 <span>{{ questionBank.name }}</span>
                 <small>{{ questionBank.status === 'uploading' ? questionBank.message : `${questionBank.uploadedAt || '刚刚'} · ${questionBank.message}` }}</small>
