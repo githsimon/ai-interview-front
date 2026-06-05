@@ -3463,7 +3463,12 @@ async function copyCurrentAnswer() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.ctrlKey && event.key === 'Enter' && !isMobileViewport.value && isInterviewPage.value) {
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    event.key === 'Enter' &&
+    !isMobileViewport.value &&
+    isInterviewPage.value
+  ) {
     event.preventDefault()
     void quickAnswer('shortcut')
   }
