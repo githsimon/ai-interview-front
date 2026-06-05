@@ -1992,31 +1992,10 @@ textarea:focus {
   font-weight: 900;
 }
 
-.resume-text-box,
-.knowledge-form,
 .knowledge-list {
   display: grid;
   gap: 12px;
   margin-top: 16px;
-}
-
-.resume-text-box textarea,
-.knowledge-form textarea,
-.knowledge-form input {
-  width: 100%;
-}
-
-.resume-text-box textarea,
-.knowledge-form textarea {
-  min-height: 116px;
-  resize: vertical;
-}
-
-.knowledge-form > div {
-  display: grid;
-  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
 }
 
 .knowledge-list {
@@ -2606,8 +2585,7 @@ textarea:focus {
   .setup-band,
   .create-interview-form,
   .session-form,
-  .conversation-grid,
-  .knowledge-form > div {
+  .conversation-grid {
     grid-template-columns: 1fr;
   }
 

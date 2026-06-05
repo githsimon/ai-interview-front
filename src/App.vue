@@ -280,8 +280,8 @@ const icpRecordUrl = 'https://beian.miit.gov.cn/'
 const asrSampleRate = 16000
 const asrFrameSize = 4096
 const asrEndpoint = '/ws/asr'
-const miniappApiBase = '/api/miniapp'
-const asrQuotaEndpoint = `${miniappApiBase}/asr/quota/me`
+const apiBase = '/api'
+const asrQuotaEndpoint = `${apiBase}/asr/quota/me`
 const asrMinStartSeconds = 60
 const asrInsufficientBalanceMessage = 'ASR 时长余额不足'
 const asrStopGraceMs = 3000
@@ -292,49 +292,47 @@ const speechCommitPauseMs = 1200
 const transcriptPageSize = 5
 const quickAnswerRecentLineCount = 5
 const authEndpoints = {
-  login: `${miniappApiBase}/auth/login`,
-  sendLoginCode: `${miniappApiBase}/auth/email-code/send`,
+  login: `${apiBase}/auth/login`,
+  sendLoginCode: '/api/auth/email-code/send',
 }
 
 const interviewEndpoints = {
-  list: `${miniappApiBase}/interview-sessions`,
-  create: `${miniappApiBase}/interview-sessions`,
+  list: `${apiBase}/interview-sessions`,
+  create: `${apiBase}/interview-sessions`,
   detail: (sessionId: string | number) => (
-    `${miniappApiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
+    `${apiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
   ),
   delete: (sessionId: string | number) => (
-    `${miniappApiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
+    `${apiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
   ),
   transcriptSegments: (sessionId: string | number, page: number, size: number) => (
-    `${miniappApiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
+    `${apiBase}/interview-sessions/${encodeURIComponent(String(sessionId))}`
     + `/transcript-segments?page=${page}&size=${size}`
   ),
   answer: (sessionId: string) => (
-    `${miniappApiBase}/interview-sessions/${encodeURIComponent(sessionId)}/answer`
+    `${apiBase}/interview-sessions/${encodeURIComponent(sessionId)}/answer`
   ),
 }
 
 const resumeEndpoints = {
-  upload: `${miniappApiBase}/resumes/upload`,
-  text: `${miniappApiBase}/resumes/text`,
-  current: `${miniappApiBase}/resumes/current`,
+  upload: `${apiBase}/resumes/upload`,
+  current: `${apiBase}/resumes/current`,
 }
 
 const knowledgeEndpoints = {
-  import: `${miniappApiBase}/knowledge/import`,
-  items: (page = 0, size = 20) => `${miniappApiBase}/knowledge/items?page=${page}&size=${size}`,
-  createItem: `${miniappApiBase}/knowledge/items`,
-  deleteItem: (id: number) => `${miniappApiBase}/knowledge/items/${encodeURIComponent(String(id))}`,
+  import: `${apiBase}/knowledge/import`,
+  items: (page = 0, size = 20) => `${apiBase}/knowledge/items?page=${page}&size=${size}`,
+  deleteItem: (id: number) => `${apiBase}/knowledge/items/${encodeURIComponent(String(id))}`,
 }
 
 const paymentEndpoints = {
-  createAsrOrder: `${miniappApiBase}/payments/asr-orders`,
+  createAsrOrder: `${apiBase}/payments/asr-orders`,
   asrOrder: (orderId: string | number) => (
-    `${miniappApiBase}/payments/asr-orders/${encodeURIComponent(String(orderId))}`
+    `${apiBase}/payments/asr-orders/${encodeURIComponent(String(orderId))}`
   ),
 }
 
-const quickAnswerEndpoint = `${miniappApiBase}/quick-answer/stream`
+const quickAnswerEndpoint = `${apiBase}/quick-answer/stream`
 const defaultRechargePackages: RechargePackage[] = [
   {
     packageId: 'pkg_60m',
@@ -416,9 +414,7 @@ const isSidebarOpen = ref(false)
 const resume = ref<UploadedFile | null>(null)
 const questionBank = ref<UploadedFile | null>(null)
 const currentResume = ref<ResumeInfo | null>(null)
-const resumeTextDraft = ref('')
 const isResumeLoading = ref(false)
-const isResumeTextSaving = ref(false)
 const knowledgeItems = ref<KnowledgeItem[]>([])
 const knowledgePage = ref<KnowledgePage>({
   items: [],
@@ -427,14 +423,7 @@ const knowledgePage = ref<KnowledgePage>({
   total: 0,
 })
 const isKnowledgeLoading = ref(false)
-const isKnowledgeCreating = ref(false)
 const deletingKnowledgeItemIds = ref<Set<number>>(new Set())
-const knowledgeForm = reactive({
-  question: '',
-  answer: '',
-  category: '',
-  tags: '',
-})
 const sessionState = ref<SessionState>('draft')
 const interviewSessions = ref<InterviewSessionSummary[]>([])
 const activeInterviewSession = ref<InterviewSessionDetail | null>(null)
@@ -1252,7 +1241,6 @@ function logout() {
   resume.value = null
   questionBank.value = null
   currentResume.value = null
-  resumeTextDraft.value = ''
   knowledgeItems.value = []
   knowledgePage.value = {
     items: [],
@@ -1579,90 +1567,6 @@ async function uploadFile(kind: UploadKind, event: Event) {
 function clearFile(kind: UploadKind) {
   if (kind === 'resume') resume.value = null
   if (kind === 'questionBank') questionBank.value = null
-}
-
-async function saveResumeText() {
-  if (!isLoggedIn.value) {
-    showToast('请先完成邮箱登录')
-    return
-  }
-  const textContent = resumeTextDraft.value.trim()
-  if (textContent.length < 20) {
-    showToast('请至少输入 20 个字的简历正文')
-    return
-  }
-
-  isResumeTextSaving.value = true
-  try {
-    const response = await requestJson<unknown>(resumeEndpoints.text, { textContent }, true)
-    const data = getApiData<ResumeInfo>(response)
-    currentResume.value = data
-    resume.value = fileToUploadedResume(data)
-    resumeTextDraft.value = ''
-    showToast('文本简历已保存')
-  } catch (error) {
-    if (error instanceof ApiRequestError && error.status === 401) {
-      handleUnauthorized()
-      return
-    }
-    showToast(error instanceof Error ? error.message : '文本简历保存失败')
-  } finally {
-    isResumeTextSaving.value = false
-  }
-}
-
-function resetKnowledgeForm() {
-  knowledgeForm.question = ''
-  knowledgeForm.answer = ''
-  knowledgeForm.category = ''
-  knowledgeForm.tags = ''
-}
-
-async function createKnowledgeItem() {
-  if (!isLoggedIn.value) {
-    showToast('请先完成邮箱登录')
-    return
-  }
-  if (!knowledgeForm.question.trim() || !knowledgeForm.answer.trim()) {
-    showToast('请填写题目和答案')
-    return
-  }
-
-  isKnowledgeCreating.value = true
-  try {
-    const response = await requestJson<unknown>(knowledgeEndpoints.createItem, {
-      question: knowledgeForm.question.trim(),
-      answer: knowledgeForm.answer.trim(),
-      category: knowledgeForm.category.trim(),
-      tags: knowledgeForm.tags.split(/[,，\n]/).map((tag) => tag.trim()).filter(Boolean),
-    }, true)
-    const item = normalizeKnowledgeItem(getApiData(response))
-    if (item) {
-      knowledgeItems.value = [item, ...knowledgeItems.value]
-      knowledgePage.value = {
-        ...knowledgePage.value,
-        total: knowledgePage.value.total + 1,
-      }
-    } else {
-      await loadKnowledgeItems(0)
-    }
-    questionBank.value = questionBank.value ?? {
-      name: '手动题库',
-      uploadedAt: formatDisplayDate(new Date().toISOString()),
-      status: 'ready',
-      message: '已新增题库条目，快答将优先参考题库',
-    }
-    resetKnowledgeForm()
-    showToast('题库条目已新增')
-  } catch (error) {
-    if (error instanceof ApiRequestError && error.status === 401) {
-      handleUnauthorized()
-      return
-    }
-    showToast(error instanceof Error ? error.message : '题库条目保存失败')
-  } finally {
-    isKnowledgeCreating.value = false
-  }
 }
 
 function setKnowledgeItemDeleting(itemId: number, deleting: boolean) {
@@ -3841,17 +3745,6 @@ onUnmounted(() => {
                 {{ resume?.status === 'uploading' ? '上传中' : '上传简历' }}
                 <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('resume', $event)" />
               </label>
-              <div class="resume-text-box">
-                <textarea
-                  v-model="resumeTextDraft"
-                  rows="5"
-                  maxlength="12000"
-                  placeholder="也可以直接粘贴文本简历，保存后参与快答检索"
-                />
-                <button class="secondary-button" type="button" :disabled="isResumeTextSaving || !resumeTextDraft.trim()" @click="saveResumeText">
-                  {{ isResumeTextSaving ? '保存中' : '保存文本简历' }}
-                </button>
-              </div>
               <div v-if="resume" class="file-row">
                 <span>{{ resume.name }}</span>
                 <small>{{ resume.status === 'uploading' ? resume.message : `${resume.uploadedAt || '刚刚'} · ${resume.message}` }}</small>
@@ -3864,7 +3757,7 @@ onUnmounted(() => {
                 <strong>题库</strong>
                 <span>{{ isKnowledgeLoading ? '同步中' : questionBank || knowledgeItems.length ? '已准备' : '可选' }}</span>
               </div>
-              <p>上传题库文件会覆盖旧题库，也可以手动新增单条问答。</p>
+              <p>上传题库文件会覆盖旧题库。</p>
               <label class="secondary-button">
                 {{ questionBank?.status === 'uploading' ? '上传中' : '上传题库' }}
                 <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('questionBank', $event)" />
@@ -3875,18 +3768,6 @@ onUnmounted(() => {
                 <button @click="clearFile('questionBank')">删除</button>
               </div>
 
-              <form class="knowledge-form" @submit.prevent="createKnowledgeItem">
-                <input v-model.trim="knowledgeForm.question" type="text" maxlength="500" placeholder="新增题目，例如：HashMap 是怎么扩容的？" />
-                <textarea v-model.trim="knowledgeForm.answer" rows="4" maxlength="4000" placeholder="填写参考答案" />
-                <div>
-                  <input v-model.trim="knowledgeForm.category" type="text" maxlength="80" placeholder="分类，例如：Java" />
-                  <input v-model.trim="knowledgeForm.tags" type="text" maxlength="200" placeholder="标签，用逗号分隔" />
-                  <button class="secondary-button" type="submit" :disabled="isKnowledgeCreating">
-                    {{ isKnowledgeCreating ? '保存中' : '新增题库' }}
-                  </button>
-                </div>
-              </form>
-
               <div class="knowledge-list">
                 <div class="knowledge-list-head">
                   <strong>题库条目</strong>
@@ -3894,7 +3775,7 @@ onUnmounted(() => {
                   <button type="button" :disabled="isKnowledgeLoading" @click="loadKnowledgeItems(0)">刷新</button>
                 </div>
                 <div v-if="isKnowledgeLoading" class="mini-loading">正在加载题库...</div>
-                <div v-else-if="knowledgeItems.length === 0" class="mini-empty">暂无题库条目，上传文件或手动新增后会显示在这里。</div>
+                <div v-else-if="knowledgeItems.length === 0" class="mini-empty">暂无题库条目，上传文件后会显示在这里。</div>
                 <article v-for="item in knowledgeItems" v-else :key="item.id" class="knowledge-item">
                   <div>
                     <strong>{{ item.question }}</strong>
