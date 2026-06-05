@@ -336,7 +336,10 @@ const paymentEndpoints = {
   ),
 }
 
-const quickAnswerEndpoint = `${apiBase}/quick-answer/stream`
+const quickAnswerEndpoints = {
+  stream: `${apiBase}/quick-answer/stream`,
+  polishSetting: `${apiBase}/quick-answer/polish-setting`,
+}
 const defaultRechargePackages: RechargePackage[] = [
   {
     packageId: 'pkg_60m',
@@ -427,6 +430,9 @@ const knowledgePage = ref<KnowledgePage>({
   total: 0,
 })
 const isKnowledgeLoading = ref(false)
+const polishEnabled = ref(true)
+const isPolishSettingLoading = ref(false)
+const isPolishSettingUpdating = ref(false)
 const deletingKnowledgeItemIds = ref<Set<number>>(new Set())
 const sessionState = ref<SessionState>('draft')
 const interviewSessions = ref<InterviewSessionSummary[]>([])
@@ -577,6 +583,8 @@ const activeTabMeta = computed(() => {
   }
 })
 
+const hasQuestionBank = computed(() => Boolean(questionBank.value) || knowledgeItems.value.length > 0)
+
 const progressItems = computed(() => [
   { label: '邮箱登录', done: isLoggedIn.value },
   { label: '上传简历', done: Boolean(resume.value) },
@@ -648,7 +656,7 @@ function getApiData<T>(data: unknown) {
 async function requestApi<T>(
   url: string,
   options: {
-    method?: 'GET' | 'POST' | 'DELETE'
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
     body?: Record<string, unknown>
     auth?: boolean
   } = {},
@@ -1253,6 +1261,9 @@ function logout() {
     size: 20,
     total: 0,
   }
+  polishEnabled.value = true
+  isPolishSettingLoading.value = false
+  isPolishSettingUpdating.value = false
   interviewSessions.value = []
   activeInterviewSession.value = null
   interviewSessionId.value = ''
@@ -1464,6 +1475,61 @@ async function loadKnowledgeItems(page = knowledgePage.value.page) {
   }
 }
 
+function normalizePolishSetting(data: unknown) {
+  const payload = data && typeof data === 'object' ? data as { polishEnabled?: unknown } : {}
+  return payload.polishEnabled !== false
+}
+
+async function loadPolishSetting() {
+  if (!isLoggedIn.value || !hasQuestionBank.value) return
+  isPolishSettingLoading.value = true
+  try {
+    const response = await requestApi<unknown>(quickAnswerEndpoints.polishSetting, { method: 'GET', auth: true })
+    polishEnabled.value = normalizePolishSetting(getApiData(response))
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(error instanceof Error ? error.message : '润色设置加载失败')
+  } finally {
+    isPolishSettingLoading.value = false
+  }
+}
+
+async function updatePolishSetting(nextEnabled: boolean) {
+  if (!isLoggedIn.value) {
+    showToast('请先完成邮箱登录')
+    return
+  }
+  const previousEnabled = polishEnabled.value
+  polishEnabled.value = nextEnabled
+  isPolishSettingUpdating.value = true
+  try {
+    const response = await requestApi<unknown>(quickAnswerEndpoints.polishSetting, {
+      method: 'PUT',
+      body: { polishEnabled: nextEnabled },
+      auth: true,
+    })
+    polishEnabled.value = normalizePolishSetting(getApiData(response))
+    showToast(polishEnabled.value ? '已开启快答润色' : '已关闭快答润色')
+  } catch (error) {
+    polishEnabled.value = previousEnabled
+    if (error instanceof ApiRequestError && error.status === 401) {
+      handleUnauthorized()
+      return
+    }
+    showToast(error instanceof Error ? error.message : '润色设置更新失败')
+  } finally {
+    isPolishSettingUpdating.value = false
+  }
+}
+
+async function onPolishEnabledChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  await updatePolishSetting(input.checked)
+}
+
 async function loadWorkspaceData() {
   if (!isLoggedIn.value) return
   await Promise.all([
@@ -1471,6 +1537,7 @@ async function loadWorkspaceData() {
     loadKnowledgeItems(0),
     loadAsrQuota({ silent: true }),
   ])
+  await loadPolishSetting()
 }
 
 function openTab(tab: WorkspaceTab) {
@@ -1492,6 +1559,7 @@ function openTab(tab: WorkspaceTab) {
     void loadAsrQuota({ silent: true })
   } else if (tab === 'resume') {
     void loadCurrentResume()
+    void loadKnowledgeItems(0).then(() => loadPolishSetting())
     void loadAsrQuota({ silent: true })
   } else if (tab === 'knowledge') {
     void loadKnowledgeItems(0)
@@ -1552,6 +1620,7 @@ async function uploadFile(kind: UploadKind, event: Event) {
     const data = getApiData<KnowledgeImportResult>(response)
     questionBank.value = fileToUploadedKnowledge(data)
     await loadKnowledgeItems(0)
+    await loadPolishSetting()
     if (data.failedCount && data.failedCount > 0) {
       const firstFailure = data.failures?.[0]
       showToast(firstFailure ? `题库部分导入失败：第 ${firstFailure.index} 条 ${firstFailure.reason}` : '题库部分导入失败，请检查文件内容')
@@ -3344,7 +3413,7 @@ async function quickAnswer(source: QuickAnswerSource, line?: InterviewLine) {
 
   isQuickAnswerRequesting.value = true
   try {
-    await requestQuickAnswerStream(quickAnswerEndpoint, requestBody, (event) => {
+    await requestQuickAnswerStream(quickAnswerEndpoints.stream, requestBody, (event) => {
       applyQuickAnswerStreamEvent(answerPageId, event)
     })
     showToast('回答建议已生成')
@@ -3764,9 +3833,22 @@ onUnmounted(() => {
             <div v-if="activeTab === 'resume'" class="setup-block">
               <div class="setup-heading">
                 <strong>简历</strong>
-                <span>{{ isResumeLoading ? '同步中' : resume ? '已准备' : '未上传' }}</span>
+                <span v-if="!hasQuestionBank">{{ isResumeLoading ? '同步中' : resume ? '已上传' : '未上传' }}</span>
+                <label v-else class="polish-setting-toggle">
+                  <span>开启润色</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    :checked="polishEnabled"
+                    :disabled="isPolishSettingLoading || isPolishSettingUpdating"
+                    @change="onPolishEnabledChange"
+                  />
+                </label>
               </div>
-              <p>上传 PDF、DOC、DOCX 简历文件，快答会自然结合你的项目和技能。</p>
+              <p v-if="hasQuestionBank" class="polish-setting-note">
+                开启润色表示匹配到知识库的问题和答案时，答案会被进行润色，不会按照知识库答案原样回答。
+              </p>
+              <p v-else>上传 PDF、DOC、DOCX 简历文件，快答会自然结合你的项目和技能。</p>
               <label class="secondary-button">
                 {{ resume?.status === 'uploading' ? '上传中' : '上传简历' }}
                 <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('resume', $event)" />
@@ -3781,7 +3863,7 @@ onUnmounted(() => {
             <div v-if="activeTab === 'knowledge'" class="setup-block">
               <div class="setup-heading">
                 <strong>题库</strong>
-                <span>{{ isKnowledgeLoading ? '同步中' : questionBank || knowledgeItems.length ? '已准备' : '可选' }}</span>
+                <span>{{ isKnowledgeLoading ? '同步中' : questionBank || knowledgeItems.length ? '已上传' : '未上传' }}</span>
               </div>
               <p>上传题库文件会覆盖旧题库。可先下载模板，按格式填写后再上传。</p>
               <div class="button-row">

@@ -3077,3 +3077,44 @@ textarea:focus {
     padding: 22px 18px 28px;
   }
 }
+
+
+.polish-setting-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #6b7280;
+  font-size: 13px;
+  font-weight: 900;
+  cursor: pointer;
+  user-select: none;
+}
+
+.polish-setting-toggle input {
+  width: 44px;
+  height: 24px;
+  margin: 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.polish-setting-toggle input:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.polish-setting-note {
+  min-height: auto !important;
+  margin-top: 0 !important;
+  color: #6b7280;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.shell[data-theme="gitee-night"] .polish-setting-toggle {
+  color: var(--page-muted);
+}
+
+.shell[data-theme="gitee-night"] .polish-setting-note {
+  color: var(--page-muted);
+}
