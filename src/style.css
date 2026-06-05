@@ -3080,41 +3080,113 @@ textarea:focus {
 
 
 .polish-setting-toggle {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  color: #6b7280;
-  font-size: 13px;
-  font-weight: 900;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid #e5e7eb;
+  border-radius: 999px;
+  color: #374151;
+  background: #f8fafc;
+  font-size: 14px;
+  font-weight: 850;
   cursor: pointer;
   user-select: none;
+  transition: border-color 0.16s ease, background 0.16s ease, opacity 0.16s ease;
 }
 
-.polish-setting-toggle input {
+.polish-setting-toggle:hover:not(.disabled) {
+  border-color: #d1d5db;
+  background: #f3f4f6;
+}
+
+.polish-setting-toggle.disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.polish-setting-label {
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.polish-setting-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.polish-setting-track {
+  position: relative;
+  flex: 0 0 auto;
   width: 44px;
   height: 24px;
-  margin: 0;
-  accent-color: #2563eb;
-  cursor: pointer;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background 0.2s ease;
 }
 
-.polish-setting-toggle input:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
+.polish-setting-track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
+  transition: transform 0.2s ease;
 }
 
-.polish-setting-note {
-  min-height: auto !important;
-  margin-top: 0 !important;
-  color: #6b7280;
-  font-size: 13px;
-  line-height: 1.55;
+.polish-setting-input:checked + .polish-setting-track {
+  background: linear-gradient(90deg, #fde047, #facc15);
+}
+
+.polish-setting-input:checked + .polish-setting-track::after {
+  transform: translateX(20px);
+}
+
+.polish-setting-input:focus-visible + .polish-setting-track {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.polish-setting-input:disabled + .polish-setting-track {
+  opacity: 0.72;
+}
+
+.button-row .polish-setting-toggle {
+  min-height: 44px;
 }
 
 .shell[data-theme="gitee-night"] .polish-setting-toggle {
-  color: var(--page-muted);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--page-strong);
+  background: rgba(255, 255, 255, 0.06);
 }
 
-.shell[data-theme="gitee-night"] .polish-setting-note {
-  color: var(--page-muted);
+.shell[data-theme="gitee-night"] .polish-setting-toggle:hover:not(.disabled) {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.shell[data-theme="gitee-night"] .polish-setting-track {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.shell[data-theme="gitee-night"] .polish-setting-input:checked + .polish-setting-track {
+  background: linear-gradient(90deg, #f6c177, #f59e0b);
+}
+
+.shell[data-theme="gitee-night"] .polish-setting-input:focus-visible + .polish-setting-track {
+  outline-color: #f59e0b;
 }

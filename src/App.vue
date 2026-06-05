@@ -1559,10 +1559,9 @@ function openTab(tab: WorkspaceTab) {
     void loadAsrQuota({ silent: true })
   } else if (tab === 'resume') {
     void loadCurrentResume()
-    void loadKnowledgeItems(0).then(() => loadPolishSetting())
     void loadAsrQuota({ silent: true })
   } else if (tab === 'knowledge') {
-    void loadKnowledgeItems(0)
+    void loadKnowledgeItems(0).then(() => loadPolishSetting())
     void loadAsrQuota({ silent: true })
   }
 }
@@ -3833,22 +3832,9 @@ onUnmounted(() => {
             <div v-if="activeTab === 'resume'" class="setup-block">
               <div class="setup-heading">
                 <strong>简历</strong>
-                <span v-if="!hasQuestionBank">{{ isResumeLoading ? '同步中' : resume ? '已上传' : '未上传' }}</span>
-                <label v-else class="polish-setting-toggle">
-                  <span>开启润色</span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    :checked="polishEnabled"
-                    :disabled="isPolishSettingLoading || isPolishSettingUpdating"
-                    @change="onPolishEnabledChange"
-                  />
-                </label>
+                <span>{{ isResumeLoading ? '同步中' : resume ? '已准备' : '未上传' }}</span>
               </div>
-              <p v-if="hasQuestionBank" class="polish-setting-note">
-                开启润色表示匹配到知识库的问题和答案时，答案会被进行润色，不会按照知识库答案原样回答。
-              </p>
-              <p v-else>上传 PDF、DOC、DOCX 简历文件，快答会自然结合你的项目和技能。</p>
+              <p>上传 PDF、DOC、DOCX 简历文件，快答会自然结合你的项目和技能。</p>
               <label class="secondary-button">
                 {{ resume?.status === 'uploading' ? '上传中' : '上传简历' }}
                 <input type="file" accept=".pdf,.doc,.docx" @change="uploadFile('resume', $event)" />
@@ -3863,7 +3849,7 @@ onUnmounted(() => {
             <div v-if="activeTab === 'knowledge'" class="setup-block">
               <div class="setup-heading">
                 <strong>题库</strong>
-                <span>{{ isKnowledgeLoading ? '同步中' : questionBank || knowledgeItems.length ? '已上传' : '未上传' }}</span>
+                <span>{{ isKnowledgeLoading ? '同步中' : questionBank || knowledgeItems.length ? '已准备' : '可选' }}</span>
               </div>
               <p>上传题库文件会覆盖旧题库。可先下载模板，按格式填写后再上传。</p>
               <div class="button-row">
@@ -3878,6 +3864,24 @@ onUnmounted(() => {
                 >
                   下载模板
                 </a>
+                <label
+                  v-if="hasQuestionBank"
+                  class="polish-setting-toggle"
+                  :class="{ disabled: isPolishSettingLoading || isPolishSettingUpdating }"
+                  title="开启润色表示匹配到知识库的问题和答案时，答案会被进行润色，不会按照知识库答案原样回答。"
+                >
+                  <span class="polish-setting-label">开启润色</span>
+                  <input
+                    type="checkbox"
+                    class="polish-setting-input"
+                    role="switch"
+                    :checked="polishEnabled"
+                    :disabled="isPolishSettingLoading || isPolishSettingUpdating"
+                    :aria-checked="polishEnabled"
+                    @change="onPolishEnabledChange"
+                  />
+                  <span class="polish-setting-track" aria-hidden="true"></span>
+                </label>
               </div>
               <div v-if="questionBank" class="file-row">
                 <span>{{ questionBank.name }}</span>
