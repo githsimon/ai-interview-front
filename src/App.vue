@@ -271,6 +271,9 @@ const acceptedExtensions = ['pdf', 'doc', 'docx']
 const promptWords = ['介绍一下', '说一下', '讲讲', '为什么', '怎么', '如何', '是否', '有没有', '能不能', '请描述']
 const speechNoiseWords = ['嗯', '啊', '呃', '额', '喂', '哦', '噢', '哎', '唉', '诶', '哈']
 const usageGuideUrl = 'https://my.feishu.cn/wiki/JUxIwqKFzilD9XkjmjRcQTybnGb'
+const siteIcpRecord = '粤ICP备2026069734号'
+const siteIcpRecordUrl = 'https://beian.miit.gov.cn/'
+
 const authStorageKey = 'miaoshangan_user_email'
 const authTokenStorageKey = 'miaoshangan_auth_token'
 const loginEmailDraftStorageKey = 'miaoshangan_login_email_draft'
@@ -3618,6 +3621,7 @@ onUnmounted(() => {
           <p>联系邮箱：<a :href="`mailto:${activeLegalDocument.contactEmail}`">{{ activeLegalDocument.contactEmail }}</a></p>
           <div class="site-record-footer legal-record-footer">
             <span>&copy; 2026 秒上岸AI，保留所有权利</span>
+            <a :href="siteIcpRecordUrl" target="_blank" rel="noopener noreferrer">{{ siteIcpRecord }}</a>
           </div>
           <button type="button" class="ghost-button" @click="closeLegalPage">返回</button>
         </footer>
@@ -3689,6 +3693,7 @@ onUnmounted(() => {
 
       <footer class="site-record-footer login-record-footer">
         <span>&copy; 2026 秒上岸AI，保留所有权利</span>
+        <a :href="siteIcpRecordUrl" target="_blank" rel="noopener noreferrer">{{ siteIcpRecord }}</a>
       </footer>
     </section>
 
@@ -3772,7 +3777,8 @@ onUnmounted(() => {
 
         <footer class="site-record-footer recharge-record-footer">
           <span>&copy; 2026 秒上岸AI，保留所有权利</span>
-          </footer>
+          <a :href="siteIcpRecordUrl" target="_blank" rel="noopener noreferrer">{{ siteIcpRecord }}</a>
+        </footer>
       </main>
     </section>
 
