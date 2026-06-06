@@ -480,6 +480,8 @@ const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 12
 const toast = ref('')
 const shortcutPulse = ref(false)
 const transcriptPanelRef = ref<HTMLElement | null>(null)
+const transcriptStripRef = ref<HTMLElement | null>(null)
+const transcriptStripPinned = ref(true)
 const micLevel = ref(0)
 const micMonitorState = ref<MicMonitorState>('idle')
 const lastSpeechTextAt = ref(0)
@@ -1963,6 +1965,7 @@ async function deleteInterviewSession(session: InterviewSessionSummary | Intervi
 }
 
 function resetInterviewWorkspace() {
+  transcriptStripPinned.value = true
   stopAsrStream(false)
   chatLog.value = ''
   chatDraft.value = ''
@@ -2023,13 +2026,39 @@ function segmentsToInterviewLines(segments: InterviewTranscriptSegment[]) {
     .filter((line): line is InterviewLine => Boolean(line))
 }
 
+function isScrollPinnedToBottom(element: HTMLElement, threshold = 28) {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold
+}
+
+function scrollElementToBottom(element: HTMLElement, behavior: ScrollBehavior = 'smooth') {
+  element.scrollTo({
+    top: element.scrollHeight,
+    behavior,
+  })
+}
+
+function handleTranscriptStripScroll() {
+  const strip = transcriptStripRef.value
+  if (!strip) return
+  transcriptStripPinned.value = isScrollPinnedToBottom(strip)
+}
+
 async function scrollTranscriptToLatest(behavior: ScrollBehavior = 'smooth') {
   await nextTick()
-  const panel = transcriptPanelRef.value
-  if (!panel) return
-  panel.scrollTo({
-    top: panel.scrollHeight,
-    behavior,
+  requestAnimationFrame(() => {
+    const stripScrollBehavior = speechInterimText.value ? 'auto' : behavior
+    if (isMobileViewport.value) {
+      const strip = transcriptStripRef.value
+      if (!strip) return
+      if (transcriptStripPinned.value || strip.scrollHeight <= strip.clientHeight) {
+        scrollElementToBottom(strip, stripScrollBehavior)
+        transcriptStripPinned.value = true
+      }
+      return
+    }
+    const panel = transcriptPanelRef.value
+    if (!panel) return
+    scrollElementToBottom(panel, behavior)
   })
 }
 
@@ -4168,7 +4197,7 @@ onUnmounted(() => {
               </footer>
             </section>
 
-            <section class="transcript-strip interview-mobile-only" aria-label="用户对话">
+            <section ref="transcriptStripRef" class="transcript-strip interview-mobile-only" aria-label="用户对话" @scroll.passive="handleTranscriptStripScroll">
               <div v-if="interviewLines.length === 0 && !speechInterimText" class="transcript-strip-empty">
                 开始识别后，对话会显示在这里
               </div>
