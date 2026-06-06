@@ -3145,12 +3145,16 @@ textarea:focus {
 
   .interview-room .interview-grid {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) auto !important;
-    overflow: hidden;
+    grid-template-rows: auto auto !important;
+    align-content: start;
+    overflow: visible;
   }
 
   .interview-room .answer-pages-panel {
+    height: auto;
     min-height: 0;
+    align-self: start;
+    overflow: visible;
     grid-template-rows: auto auto;
     align-content: start;
   }
@@ -3174,7 +3178,9 @@ textarea:focus {
 
   .interview-room .answer-page {
     height: auto;
-    max-height: min(62vh, calc(100dvh - 220px));
+    min-height: 0;
+    max-height: min(45vh, calc(100dvh - 280px));
+    overflow-y: auto;
     border: 1px solid rgba(120, 136, 164, 0.22);
     border-radius: 14px;
     padding: 12px 14px 14px;
