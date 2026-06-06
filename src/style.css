@@ -3032,8 +3032,6 @@ textarea:focus {
 
 .transcript-strip {
   min-width: 0;
-  max-height: 96px;
-  overflow: hidden;
   border-top: 1px solid rgba(119, 134, 160, 0.18);
   background: #060914;
 }
@@ -3056,8 +3054,8 @@ textarea:focus {
 
 .transcript-strip-line {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
   min-width: 0;
 }
@@ -3070,12 +3068,11 @@ textarea:focus {
 .transcript-strip-line p {
   margin: 0;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: #c6d0df;
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .transcript-strip-line.pending p {
@@ -3110,6 +3107,18 @@ textarea:focus {
 
   .interview-room .transcript-strip.interview-mobile-only {
     display: block !important;
+  }
+
+  .interview-room .transcript-strip {
+    max-height: min(28vh, 136px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .interview-room .transcript-strip-line.active {
+    background: rgba(88, 183, 255, 0.08);
+    border-radius: 8px;
   }
 
   .interview-room .interview-bottom-mobile.interview-mobile-only {
@@ -3160,14 +3169,24 @@ textarea:focus {
   }
 
   .interview-room .answer-page-head {
+    align-items: flex-start;
     padding: 12px 16px 8px;
   }
 
-  .interview-room .answer-page-head strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .interview-room .answer-page-head-main {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .interview-room .answer-question-text {
+    display: block;
+    overflow-x: hidden;
+    overflow-y: auto;
+    max-height: min(22vh, 108px);
+    white-space: pre-wrap;
+    word-break: break-word;
     font-size: 15px;
+    line-height: 1.5;
   }
 
   .interview-room .answer-loading,

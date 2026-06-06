@@ -292,7 +292,6 @@ const activeMicLevelThreshold = 16
 const speechCommitPauseMs = 1200
 const transcriptPageSize = 5
 const quickAnswerRecentLineCount = 5
-const mobileTranscriptPreviewCount = 3
 const maxInterviewSessions = 4
 const interviewSessionLimitMessage = `最多创建 ${maxInterviewSessions} 条面试记录，请先删除现有记录后再新建`
 const authEndpoints = {
@@ -548,9 +547,6 @@ const interviewAudioStatus = computed(() => {
   return interviewMode.value === 'mobile' ? '手机面试 · 电脑麦克风流式识别外放' : '浏览器模式 · 后端实时听写'
 })
 const interviewModeTip = computed(() => 'AI会智能纠错并理解真实意图，识别小错无妨，放心点击快答')
-const mobileTranscriptPreviewLines = computed(() => (
-  interviewLines.value.slice(-mobileTranscriptPreviewCount)
-))
 const mobileListenButtonLabel = computed(() => {
   if (isSpeechStarting.value) return '连接中'
   if (isListening.value) return '暂停'
@@ -4107,11 +4103,16 @@ onUnmounted(() => {
 
             <section class="answer-pages-panel">
               <div class="answer-page-head">
-                <div>
+                <div class="answer-page-head-main">
                   <small class="interview-desktop-only">回答页</small>
-                  <strong>{{ currentAnswerPage?.question || '助手已准备就绪' }}</strong>
+                  <strong class="answer-question-text">{{ currentAnswerPage?.question || '助手已准备就绪' }}</strong>
                 </div>
-                <button class="ghost-button" type="button" :disabled="!currentAnswerPage" @click="copyCurrentAnswer">
+                <button
+                  class="ghost-button interview-desktop-only"
+                  type="button"
+                  :disabled="!currentAnswerPage"
+                  @click="copyCurrentAnswer"
+                >
                   复制
                 </button>
               </div>
@@ -4123,8 +4124,8 @@ onUnmounted(() => {
 
               <div v-else-if="currentAnswerPage" class="answer-page">
                 <p v-if="currentAnswerPage.generatedAnswer" class="answer-main">{{ currentAnswerPage.generatedAnswer }}</p>
-                <span v-if="currentAnswerPage.basis" class="answer-basis">{{ currentAnswerPage.basis }}</span>
-                <details class="answer-support" :open="!isMobileViewport">
+                <span v-if="currentAnswerPage.basis" class="answer-basis interview-desktop-only">{{ currentAnswerPage.basis }}</span>
+                <details class="answer-support interview-desktop-only" :open="!isMobileViewport">
                   <summary>要点 / 依据 / 追问</summary>
                   <section>
                     <h2>回答要点</h2>
@@ -4167,27 +4168,19 @@ onUnmounted(() => {
               </footer>
             </section>
 
-            <section class="transcript-strip interview-mobile-only" aria-label="最新转写">
-              <div v-if="mobileTranscriptPreviewLines.length === 0 && !speechInterimText" class="transcript-strip-empty">
-                开始识别后，最新转写会显示在这里
+            <section class="transcript-strip interview-mobile-only" aria-label="用户对话">
+              <div v-if="interviewLines.length === 0 && !speechInterimText" class="transcript-strip-empty">
+                开始识别后，对话会显示在这里
               </div>
               <div v-else class="transcript-strip-list">
                 <article
-                  v-for="line in mobileTranscriptPreviewLines"
+                  v-for="line in interviewLines"
                   :key="line.id"
-                  :class="['transcript-strip-line', { question: isQuestionLike(line.text) }]"
+                  :class="['transcript-strip-line', { question: isQuestionLike(line.text), active: line.id === selectedLineId }]"
                   @click="selectLine(line)"
                 >
                   <span class="speaker-dot" :data-speaker="getLineSpeakerId(line)"></span>
                   <p>{{ line.text }}</p>
-                  <button
-                    v-if="line.id === mobileTranscriptPreviewLines.at(-1)?.id"
-                    type="button"
-                    :disabled="isQuickAnswerRequesting"
-                    @click.stop="quickAnswer('sentence', line)"
-                  >
-                    快答
-                  </button>
                 </article>
                 <article v-if="speechInterimText" class="transcript-strip-line pending">
                   <span class="speaker-dot" data-speaker="pending"></span>
