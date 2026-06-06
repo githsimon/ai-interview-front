@@ -292,6 +292,7 @@ const activeMicLevelThreshold = 16
 const speechCommitPauseMs = 1200
 const transcriptPageSize = 5
 const quickAnswerRecentLineCount = 5
+const mobileTranscriptPreviewCount = 3
 const maxInterviewSessions = 4
 const interviewSessionLimitMessage = `最多创建 ${maxInterviewSessions} 条面试记录，请先删除现有记录后再新建`
 const authEndpoints = {
@@ -479,6 +480,7 @@ const speechPendingSpeaker = ref<SpeechSpeakerInfo | null>(null)
 const viewportWidth = ref(1280)
 const toast = ref('')
 const shortcutPulse = ref(false)
+const isMobileManualInputOpen = ref(false)
 const transcriptPanelRef = ref<HTMLElement | null>(null)
 const micLevel = ref(0)
 const micMonitorState = ref<MicMonitorState>('idle')
@@ -546,11 +548,15 @@ const interviewAudioStatus = computed(() => {
   if (asrStatus.value === 'error') return asrError.value || '实时听写连接异常'
   return interviewMode.value === 'mobile' ? '手机面试 · 电脑麦克风流式识别外放' : '浏览器模式 · 后端实时听写'
 })
-const interviewModeTip = computed(() => (
-  interviewMode.value === 'mobile'
-    ? '手机靠近电脑麦克风 20-40cm，音量 60%-80%，扬声器朝向电脑并保持环境安静。'
-    : 'AI会智能纠错并理解真实意图，识别小错无妨，放心点击快答'
+const interviewModeTip = computed(() => 'AI会智能纠错并理解真实意图，识别小错无妨，放心点击快答')
+const mobileTranscriptPreviewLines = computed(() => (
+  interviewLines.value.slice(-mobileTranscriptPreviewCount)
 ))
+const mobileListenButtonLabel = computed(() => {
+  if (isSpeechStarting.value) return '连接中'
+  if (isListening.value) return '暂停'
+  return '识别'
+})
 const activeTabMeta = computed(() => {
   switch (activeTab.value) {
     case 'resume':
@@ -1544,6 +1550,7 @@ async function loadWorkspaceData() {
 }
 
 function openTab(tab: WorkspaceTab) {
+  if (tab !== 'interview') isMobileManualInputOpen.value = false
   if (isRechargePage.value) {
     isRechargePage.value = false
     clearPaymentOrderPoll()
@@ -1962,6 +1969,7 @@ async function deleteInterviewSession(session: InterviewSessionSummary | Intervi
 }
 
 function resetInterviewWorkspace() {
+  isMobileManualInputOpen.value = false
   stopAsrStream(false)
   chatLog.value = ''
   chatDraft.value = ''
@@ -4013,19 +4021,25 @@ onUnmounted(() => {
 
         </section>
 
-        <section v-else class="interview-room">
+        <section v-else class="interview-room" :class="{ 'interview-room--mobile': isMobileViewport }">
           <header class="interview-topbar">
             <button class="room-back" type="button" aria-label="返回我的面试" @click="openTab('session')">‹</button>
-            <div class="room-title">
+            <div v-if="!isMobileViewport" class="room-title">
               <strong>{{ currentInterviewTitle }}</strong>
               <span>{{ currentInterviewSubtitle ? `${currentInterviewSubtitle} · ${interviewAudioStatus}` : interviewAudioStatus }}</span>
             </div>
+            <span
+              v-else
+              :class="['listen-live-dot', { active: isListening || isSpeechStarting }]"
+              aria-hidden="true"
+            ></span>
             <div class="room-actions">
-              <button class="ghost-button" type="button" :disabled="isInterviewDetailLoading || !interviewSessionId" @click="loadInterviewDetail(interviewSessionId)">
-                刷新
-              </button>
               <button class="primary-button listen-button" type="button" :disabled="isSpeechStarting" @click="toggleListening">
-                {{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}
+                {{
+                  isMobileViewport
+                    ? mobileListenButtonLabel
+                    : (isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别')
+                }}
               </button>
             </div>
           </header>
@@ -4034,13 +4048,18 @@ onUnmounted(() => {
             正在同步面试详情...
           </div>
 
-          <div class="interview-notice-grid">
+          <div v-if="!isMobileViewport" class="interview-notice-grid">
             <div class="ai-notice good">{{ interviewModeTip }}</div>
             <div class="ai-notice warn">AI 生成回答，仅供参考，请仔细甄别</div>
           </div>
 
           <div class="interview-grid">
-            <section ref="transcriptPanelRef" class="transcript-panel" @scroll.passive="handleTranscriptScroll">
+            <section
+              v-if="!isMobileViewport"
+              ref="transcriptPanelRef"
+              class="transcript-panel"
+              @scroll.passive="handleTranscriptScroll"
+            >
               <div v-if="interviewLines.length === 0 && !speechInterimText" class="transcript-empty">
                 <strong>{{ isTranscriptInitialLoading ? '正在加载最近对话' : '暂无面试问题' }}</strong>
                 <p>{{ isTranscriptInitialLoading ? '稍等片刻，正在同步最后一页转写内容。' : '点击右上角开始识别，或在底部手动输入面试官问题。' }}</p>
@@ -4091,7 +4110,7 @@ onUnmounted(() => {
             <section class="answer-pages-panel">
               <div class="answer-page-head">
                 <div>
-                  <small>回答页</small>
+                  <small v-if="!isMobileViewport">回答页</small>
                   <strong>{{ currentAnswerPage?.question || '助手已准备就绪' }}</strong>
                 </div>
                 <button class="ghost-button" type="button" :disabled="!currentAnswerPage" @click="copyCurrentAnswer">
@@ -4107,7 +4126,7 @@ onUnmounted(() => {
               <div v-else-if="currentAnswerPage" class="answer-page">
                 <p v-if="currentAnswerPage.generatedAnswer" class="answer-main">{{ currentAnswerPage.generatedAnswer }}</p>
                 <span v-if="currentAnswerPage.basis" class="answer-basis">{{ currentAnswerPage.basis }}</span>
-                <details class="answer-support" open>
+                <details class="answer-support" :open="!isMobileViewport">
                   <summary>要点 / 依据 / 追问</summary>
                   <section>
                     <h2>回答要点</h2>
@@ -4139,7 +4158,8 @@ onUnmounted(() => {
 
               <div v-else class="empty-answer room-empty-answer">
                 <strong>助手已准备就绪</strong>
-                <p>左侧识别到问题后，点击某句话的快答，或使用底部快答按钮生成第一页答案。</p>
+                <p v-if="isMobileViewport">识别到问题后，点击底部「快答」生成回答。AI 生成内容仅供参考。</p>
+                <p v-else>左侧识别到问题后，点击某句话的快答，或使用底部快答按钮生成第一页答案。</p>
               </div>
 
               <footer class="answer-pager">
@@ -4148,27 +4168,94 @@ onUnmounted(() => {
                 <button type="button" :disabled="activeAnswerIndex >= answerPages.length - 1" @click="goAnswerPage(1)">›</button>
               </footer>
             </section>
+
+            <section v-if="isMobileViewport" class="transcript-strip" aria-label="最新转写">
+              <div v-if="mobileTranscriptPreviewLines.length === 0 && !speechInterimText" class="transcript-strip-empty">
+                开始识别后，最新转写会显示在这里
+              </div>
+              <div v-else class="transcript-strip-list">
+                <article
+                  v-for="line in mobileTranscriptPreviewLines"
+                  :key="line.id"
+                  :class="['transcript-strip-line', { question: isQuestionLike(line.text) }]"
+                  @click="selectLine(line)"
+                >
+                  <span class="speaker-dot" :data-speaker="getLineSpeakerId(line)"></span>
+                  <p>{{ line.text }}</p>
+                  <button
+                    v-if="line.id === mobileTranscriptPreviewLines.at(-1)?.id"
+                    type="button"
+                    :disabled="isQuickAnswerRequesting"
+                    @click.stop="quickAnswer('sentence', line)"
+                  >
+                    快答
+                  </button>
+                </article>
+                <article v-if="speechInterimText" class="transcript-strip-line pending">
+                  <span class="speaker-dot" data-speaker="pending"></span>
+                  <p>{{ speechInterimText }}</p>
+                </article>
+              </div>
+            </section>
           </div>
 
-          <footer class="interview-bottom-bar">
-            <div class="manual-question-box">
-              <textarea
-                v-model="chatDraft"
-                rows="2"
-                placeholder="粘贴或输入面试官的问题，回车加入识别记录"
-                @keydown.enter.exact.prevent="appendManualInterviewText"
-              />
-            </div>
-            <div class="bottom-actions">
-              <button
-                :class="['shortcut-button', { pulse: shortcutPulse }]"
-                type="button"
-                :disabled="isQuickAnswerRequesting"
-                @click="quickAnswer('button')"
-              >
-                {{ quickAnswerLabel }}
-              </button>
-            </div>
+          <footer :class="['interview-bottom-bar', { 'interview-bottom-bar--expanded': isMobileManualInputOpen }]">
+            <template v-if="!isMobileViewport">
+              <div class="manual-question-box">
+                <textarea
+                  v-model="chatDraft"
+                  rows="2"
+                  placeholder="粘贴或输入面试官的问题，回车加入识别记录"
+                  @keydown.enter.exact.prevent="appendManualInterviewText"
+                />
+              </div>
+              <div class="bottom-actions">
+                <button
+                  :class="['shortcut-button', { pulse: shortcutPulse }]"
+                  type="button"
+                  :disabled="isQuickAnswerRequesting"
+                  @click="quickAnswer('button')"
+                >
+                  {{ quickAnswerLabel }}
+                </button>
+              </div>
+            </template>
+            <template v-else>
+              <div v-if="isMobileManualInputOpen" class="manual-question-box">
+                <textarea
+                  v-model="chatDraft"
+                  rows="1"
+                  placeholder="输入面试官问题，回车加入识别记录"
+                  @keydown.enter.exact.prevent="appendManualInterviewText"
+                />
+              </div>
+              <div class="bottom-actions mobile-bottom-actions">
+                <button
+                  :class="['shortcut-button', { pulse: shortcutPulse }]"
+                  type="button"
+                  :disabled="isQuickAnswerRequesting"
+                  @click="quickAnswer('button')"
+                >
+                  {{ quickAnswerLabel }}
+                </button>
+                <button
+                  v-if="!isMobileManualInputOpen"
+                  class="ghost-button mobile-input-toggle"
+                  type="button"
+                  @click="isMobileManualInputOpen = true"
+                >
+                  输入
+                </button>
+                <button
+                  v-else
+                  class="ghost-button mobile-input-toggle"
+                  type="button"
+                  @click="isMobileManualInputOpen = false"
+                >
+                  收起
+                </button>
+              </div>
+            </template>
           </footer>
         </section>
       </div>
