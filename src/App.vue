@@ -477,7 +477,7 @@ const speechPendingLabel = ref('正在识别')
 const speechFinalBuffer = ref('')
 const speechFinalBufferSpeaker = ref<SpeechSpeakerInfo | null>(null)
 const speechPendingSpeaker = ref<SpeechSpeakerInfo | null>(null)
-const viewportWidth = ref(1280)
+const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const toast = ref('')
 const shortcutPulse = ref(false)
 const isMobileManualInputOpen = ref(false)
@@ -3486,7 +3486,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function handleResize() {
-  viewportWidth.value = window.innerWidth
+  viewportWidth.value = window.visualViewport?.width ?? window.innerWidth
   if (isInterviewPage.value && !isListening.value) syncInterviewModeWithViewport()
 }
 
@@ -3571,7 +3571,7 @@ watch([interviewLines, speechInterimText, isInterviewPage], () => {
 
 onMounted(() => {
   restoreLogin()
-  viewportWidth.value = window.innerWidth
+  viewportWidth.value = window.visualViewport?.width ?? window.innerWidth
   legalPage.value = getLegalPageFromPath()
   if (isLoggedIn.value) {
     applyCurrentRoute()
@@ -3584,11 +3584,13 @@ onMounted(() => {
   }
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('resize', handleResize)
+  window.visualViewport?.addEventListener('resize', handleResize)
   window.addEventListener('popstate', handlePopState)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('resize', handleResize)
+  window.visualViewport?.removeEventListener('resize', handleResize)
   window.removeEventListener('popstate', handlePopState)
   window.clearInterval(codeTimer)
   window.clearTimeout(toastTimer)
@@ -4021,25 +4023,21 @@ onUnmounted(() => {
 
         </section>
 
-        <section v-else class="interview-room" :class="{ 'interview-room--mobile': isMobileViewport }">
+        <section v-else class="interview-room">
           <header class="interview-topbar">
             <button class="room-back" type="button" aria-label="返回我的面试" @click="openTab('session')">‹</button>
-            <div v-if="!isMobileViewport" class="room-title">
+            <div class="room-title interview-desktop-only">
               <strong>{{ currentInterviewTitle }}</strong>
               <span>{{ currentInterviewSubtitle ? `${currentInterviewSubtitle} · ${interviewAudioStatus}` : interviewAudioStatus }}</span>
             </div>
             <span
-              v-else
-              :class="['listen-live-dot', { active: isListening || isSpeechStarting }]"
+              :class="['listen-live-dot interview-mobile-only', { active: isListening || isSpeechStarting }]"
               aria-hidden="true"
             ></span>
             <div class="room-actions">
               <button class="primary-button listen-button" type="button" :disabled="isSpeechStarting" @click="toggleListening">
-                {{
-                  isMobileViewport
-                    ? mobileListenButtonLabel
-                    : (isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别')
-                }}
+                <span class="interview-desktop-only">{{ isSpeechStarting ? '连接中' : isListening ? '暂停识别' : '开始识别' }}</span>
+                <span class="interview-mobile-only">{{ mobileListenButtonLabel }}</span>
               </button>
             </div>
           </header>
@@ -4048,16 +4046,15 @@ onUnmounted(() => {
             正在同步面试详情...
           </div>
 
-          <div v-if="!isMobileViewport" class="interview-notice-grid">
+          <div class="interview-notice-grid interview-desktop-only">
             <div class="ai-notice good">{{ interviewModeTip }}</div>
             <div class="ai-notice warn">AI 生成回答，仅供参考，请仔细甄别</div>
           </div>
 
           <div class="interview-grid">
             <section
-              v-if="!isMobileViewport"
               ref="transcriptPanelRef"
-              class="transcript-panel"
+              class="transcript-panel interview-desktop-only"
               @scroll.passive="handleTranscriptScroll"
             >
               <div v-if="interviewLines.length === 0 && !speechInterimText" class="transcript-empty">
@@ -4110,7 +4107,7 @@ onUnmounted(() => {
             <section class="answer-pages-panel">
               <div class="answer-page-head">
                 <div>
-                  <small v-if="!isMobileViewport">回答页</small>
+                  <small class="interview-desktop-only">回答页</small>
                   <strong>{{ currentAnswerPage?.question || '助手已准备就绪' }}</strong>
                 </div>
                 <button class="ghost-button" type="button" :disabled="!currentAnswerPage" @click="copyCurrentAnswer">
@@ -4158,8 +4155,8 @@ onUnmounted(() => {
 
               <div v-else class="empty-answer room-empty-answer">
                 <strong>助手已准备就绪</strong>
-                <p v-if="isMobileViewport">识别到问题后，点击底部「快答」生成回答。AI 生成内容仅供参考。</p>
-                <p v-else>左侧识别到问题后，点击某句话的快答，或使用底部快答按钮生成第一页答案。</p>
+                <p class="interview-mobile-only">识别到问题后，点击底部「快答」生成回答。AI 生成内容仅供参考。</p>
+                <p class="interview-desktop-only">左侧识别到问题后，点击某句话的快答，或使用底部快答按钮生成第一页答案。</p>
               </div>
 
               <footer class="answer-pager">
@@ -4169,7 +4166,7 @@ onUnmounted(() => {
               </footer>
             </section>
 
-            <section v-if="isMobileViewport" class="transcript-strip" aria-label="最新转写">
+            <section class="transcript-strip interview-mobile-only" aria-label="最新转写">
               <div v-if="mobileTranscriptPreviewLines.length === 0 && !speechInterimText" class="transcript-strip-empty">
                 开始识别后，最新转写会显示在这里
               </div>
@@ -4200,7 +4197,7 @@ onUnmounted(() => {
           </div>
 
           <footer :class="['interview-bottom-bar', { 'interview-bottom-bar--expanded': isMobileManualInputOpen }]">
-            <template v-if="!isMobileViewport">
+            <div class="interview-bottom-desktop interview-desktop-only">
               <div class="manual-question-box">
                 <textarea
                   v-model="chatDraft"
@@ -4219,8 +4216,8 @@ onUnmounted(() => {
                   {{ quickAnswerLabel }}
                 </button>
               </div>
-            </template>
-            <template v-else>
+            </div>
+            <div class="interview-bottom-mobile interview-mobile-only">
               <div v-if="isMobileManualInputOpen" class="manual-question-box">
                 <textarea
                   v-model="chatDraft"
@@ -4255,7 +4252,7 @@ onUnmounted(() => {
                   收起
                 </button>
               </div>
-            </template>
+            </div>
           </footer>
         </section>
       </div>

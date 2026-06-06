@@ -2640,12 +2640,12 @@ textarea:focus {
   }
 
   .interview-notice-grid,
-  .interview-grid,
   .interview-bottom-bar {
     grid-template-columns: 1fr;
   }
 
   .interview-grid {
+    grid-template-columns: 1fr;
     grid-template-rows: minmax(110px, 0.9fr) minmax(0, 1.1fr);
     overflow: hidden;
   }
@@ -2986,7 +2986,26 @@ textarea:focus {
 }
 
 
-/* Mobile interview room (<=760px, toggled via interview-room--mobile) */
+/* Mobile interview room (<=760px) */
+.interview-room .interview-mobile-only {
+  display: none !important;
+}
+
+.interview-room .interview-bottom-desktop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 16px;
+  width: 100%;
+}
+
+.interview-room .interview-bottom-mobile {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+
 .listen-live-dot {
   width: 10px;
   height: 10px;
@@ -3078,11 +3097,32 @@ textarea:focus {
 }
 
 @media (max-width: 760px) {
-  .interview-room--mobile {
+  .interview-room .interview-desktop-only {
+    display: none !important;
+  }
+
+  .interview-room .interview-mobile-only {
+    display: block !important;
+  }
+
+  .interview-room .listen-live-dot.interview-mobile-only,
+  .interview-room .listen-button .interview-mobile-only {
+    display: inline-block !important;
+  }
+
+  .interview-room .transcript-strip.interview-mobile-only {
+    display: block !important;
+  }
+
+  .interview-room .interview-bottom-mobile.interview-mobile-only {
+    display: grid !important;
+  }
+
+  .interview-room {
     grid-template-rows: auto minmax(0, 1fr) auto;
   }
 
-  .interview-room--mobile .interview-topbar {
+  .interview-room .interview-topbar {
     align-items: center;
     gap: 12px;
     min-height: 44px;
@@ -3090,112 +3130,113 @@ textarea:focus {
     padding: 0 12px;
   }
 
-  .interview-room--mobile .room-back {
+  .interview-room .room-back {
     width: 44px;
     height: 44px;
   }
 
-  .interview-room--mobile .room-actions {
+  .interview-room .room-actions {
     margin-left: auto;
   }
 
-  .interview-room--mobile .listen-button {
+  .interview-room .listen-button {
     min-height: 36px;
     padding: 0 14px;
     font-size: 14px;
   }
 
-  .interview-room--mobile .interview-grid {
+  .interview-room .interview-grid {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr) auto !important;
     overflow: hidden;
   }
 
-  .interview-room--mobile .answer-pages-panel {
+  .interview-room .answer-pages-panel {
     min-height: 0;
   }
 
-  .interview-room--mobile .answer-page-head {
+  .interview-room .answer-page-head {
     padding: 12px 16px 8px;
   }
 
-  .interview-room--mobile .answer-page-head strong {
+  .interview-room .answer-page-head strong {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 15px;
   }
 
-  .interview-room--mobile .answer-loading,
-  .interview-room--mobile .answer-page,
-  .interview-room--mobile .room-empty-answer {
+  .interview-room .answer-loading,
+  .interview-room .answer-page,
+  .interview-room .room-empty-answer {
     margin: 0 16px 12px;
   }
 
-  .interview-room--mobile .answer-loading {
+  .interview-room .answer-loading {
     min-height: 180px;
   }
 
-  .interview-room--mobile .answer-main {
+  .interview-room .answer-main {
     font-size: 17px;
     line-height: 1.75;
   }
 
-  .interview-room--mobile .room-empty-answer {
+  .interview-room .room-empty-answer {
     min-height: 120px;
     padding-top: 24px;
   }
 
-  .interview-room--mobile .room-empty-answer p {
+  .interview-room .room-empty-answer p {
     max-width: none;
     font-size: 14px;
   }
 
-  .interview-room--mobile .answer-pager {
+  .interview-room .answer-pager {
     padding: 0 16px 12px;
   }
 
-  .interview-room--mobile .answer-pager button {
+  .interview-room .answer-pager button {
     width: 44px;
     height: 44px;
   }
 
-  .interview-room--mobile .interview-bottom-bar {
+  .interview-room .interview-bottom-bar {
+    display: block;
     grid-template-columns: 1fr;
     gap: 10px;
     min-height: 52px;
     padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
-  .interview-room--mobile .interview-bottom-bar--expanded {
+  .interview-room .interview-bottom-bar--expanded {
     min-height: auto;
   }
 
-  .interview-room--mobile .mobile-bottom-actions {
+  .interview-room .mobile-bottom-actions {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 10px;
     width: 100%;
   }
 
-  .interview-room--mobile .mobile-bottom-actions .shortcut-button {
+  .interview-room .mobile-bottom-actions .shortcut-button {
     min-height: 44px;
   }
 
-  .interview-room--mobile .mobile-input-toggle {
+  .interview-room .mobile-input-toggle {
     min-width: 64px;
     min-height: 44px;
     padding: 0 14px;
   }
 
-  .interview-room--mobile .manual-question-box textarea {
+  .interview-room .manual-question-box textarea {
     min-height: 44px;
   }
 }
 
-@media (max-width: 920px) {
-  .interview-room--mobile .interview-grid {
-    grid-template-rows: minmax(0, 1fr) auto;
+@media (max-width: 920px) and (min-width: 761px) {
+  .interview-room .interview-grid {
+    grid-template-rows: minmax(110px, 0.9fr) minmax(0, 1.1fr);
   }
 }
 
