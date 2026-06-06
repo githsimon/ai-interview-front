@@ -480,7 +480,6 @@ const speechPendingSpeaker = ref<SpeechSpeakerInfo | null>(null)
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const toast = ref('')
 const shortcutPulse = ref(false)
-const isMobileManualInputOpen = ref(false)
 const transcriptPanelRef = ref<HTMLElement | null>(null)
 const micLevel = ref(0)
 const micMonitorState = ref<MicMonitorState>('idle')
@@ -1550,7 +1549,6 @@ async function loadWorkspaceData() {
 }
 
 function openTab(tab: WorkspaceTab) {
-  if (tab !== 'interview') isMobileManualInputOpen.value = false
   if (isRechargePage.value) {
     isRechargePage.value = false
     clearPaymentOrderPoll()
@@ -1969,7 +1967,6 @@ async function deleteInterviewSession(session: InterviewSessionSummary | Intervi
 }
 
 function resetInterviewWorkspace() {
-  isMobileManualInputOpen.value = false
   stopAsrStream(false)
   chatLog.value = ''
   chatDraft.value = ''
@@ -3315,7 +3312,11 @@ function createStreamingAnswerPage(question: string, source: QuickAnswerSource):
 }
 
 function pushAnswerPage(page: AnswerPage) {
-  answerPages.value.push(page)
+  if (isMobileViewport.value) {
+    answerPages.value = [page]
+  } else {
+    answerPages.value.push(page)
+  }
   activeAnswerIndex.value = answerPages.value.length - 1
   persistInterviewAnswerPages()
   return answerPages.value[activeAnswerIndex.value] ?? page
@@ -4159,7 +4160,7 @@ onUnmounted(() => {
                 <p class="interview-desktop-only">左侧识别到问题后，点击某句话的快答，或使用底部快答按钮生成第一页答案。</p>
               </div>
 
-              <footer class="answer-pager">
+              <footer class="answer-pager interview-desktop-only">
                 <button type="button" :disabled="activeAnswerIndex <= 0" @click="goAnswerPage(-1)">‹</button>
                 <span>{{ answerPages.length ? `${activeAnswerIndex + 1} / ${answerPages.length}` : '0 / 0' }}</span>
                 <button type="button" :disabled="activeAnswerIndex >= answerPages.length - 1" @click="goAnswerPage(1)">›</button>
@@ -4196,7 +4197,7 @@ onUnmounted(() => {
             </section>
           </div>
 
-          <footer :class="['interview-bottom-bar', { 'interview-bottom-bar--expanded': isMobileManualInputOpen }]">
+          <footer class="interview-bottom-bar">
             <div class="interview-bottom-desktop interview-desktop-only">
               <div class="manual-question-box">
                 <textarea
@@ -4218,40 +4219,14 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="interview-bottom-mobile interview-mobile-only">
-              <div v-if="isMobileManualInputOpen" class="manual-question-box">
-                <textarea
-                  v-model="chatDraft"
-                  rows="1"
-                  placeholder="输入面试官问题，回车加入识别记录"
-                  @keydown.enter.exact.prevent="appendManualInterviewText"
-                />
-              </div>
-              <div class="bottom-actions mobile-bottom-actions">
-                <button
-                  :class="['shortcut-button', { pulse: shortcutPulse }]"
-                  type="button"
-                  :disabled="isQuickAnswerRequesting"
-                  @click="quickAnswer('button')"
-                >
-                  {{ quickAnswerLabel }}
-                </button>
-                <button
-                  v-if="!isMobileManualInputOpen"
-                  class="ghost-button mobile-input-toggle"
-                  type="button"
-                  @click="isMobileManualInputOpen = true"
-                >
-                  输入
-                </button>
-                <button
-                  v-else
-                  class="ghost-button mobile-input-toggle"
-                  type="button"
-                  @click="isMobileManualInputOpen = false"
-                >
-                  收起
-                </button>
-              </div>
+              <button
+                :class="['shortcut-button mobile-quick-answer-button', { pulse: shortcutPulse }]"
+                type="button"
+                :disabled="isQuickAnswerRequesting"
+                @click="quickAnswer('button')"
+              >
+                {{ quickAnswerLabel }}
+              </button>
             </div>
           </footer>
         </section>

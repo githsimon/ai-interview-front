@@ -3000,8 +3000,6 @@ textarea:focus {
 }
 
 .interview-room .interview-bottom-mobile {
-  display: grid;
-  gap: 10px;
   width: 100%;
 }
 
@@ -3153,6 +3151,8 @@ textarea:focus {
 
   .interview-room .answer-pages-panel {
     min-height: 0;
+    grid-template-rows: auto auto;
+    align-content: start;
   }
 
   .interview-room .answer-page-head {
@@ -3172,8 +3172,18 @@ textarea:focus {
     margin: 0 16px 12px;
   }
 
+  .interview-room .answer-page {
+    height: auto;
+    max-height: min(62vh, calc(100dvh - 220px));
+    border: 1px solid rgba(120, 136, 164, 0.22);
+    border-radius: 14px;
+    padding: 12px 14px 14px;
+    background: rgba(8, 12, 22, 0.72);
+  }
+
   .interview-room .answer-loading {
-    min-height: 180px;
+    min-height: auto;
+    padding: 24px 0;
   }
 
   .interview-room .answer-main {
@@ -3182,8 +3192,8 @@ textarea:focus {
   }
 
   .interview-room .room-empty-answer {
-    min-height: 120px;
-    padding-top: 24px;
+    min-height: auto;
+    padding-top: 16px;
   }
 
   .interview-room .room-empty-answer p {
@@ -3191,45 +3201,18 @@ textarea:focus {
     font-size: 14px;
   }
 
-  .interview-room .answer-pager {
-    padding: 0 16px 12px;
-  }
-
-  .interview-room .answer-pager button {
-    width: 44px;
-    height: 44px;
-  }
-
   .interview-room .interview-bottom-bar {
     display: block;
-    grid-template-columns: 1fr;
-    gap: 10px;
     min-height: 52px;
     padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
-  .interview-room .interview-bottom-bar--expanded {
-    min-height: auto;
-  }
-
-  .interview-room .mobile-bottom-actions {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 10px;
+  .interview-room .interview-bottom-mobile {
     width: 100%;
   }
 
-  .interview-room .mobile-bottom-actions .shortcut-button {
-    min-height: 44px;
-  }
-
-  .interview-room .mobile-input-toggle {
-    min-width: 64px;
-    min-height: 44px;
-    padding: 0 14px;
-  }
-
-  .interview-room .manual-question-box textarea {
+  .interview-room .mobile-quick-answer-button {
+    width: 100%;
     min-height: 44px;
   }
 }
