@@ -6,11 +6,11 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:9080',
+        target: 'http://124.221.62.249',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://localhost:9080',
+        target: 'ws://124.221.62.249',
         ws: true,
         changeOrigin: true,
       },
